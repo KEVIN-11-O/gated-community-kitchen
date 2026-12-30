@@ -1,0 +1,29 @@
+# Render setup. Secret values (sync: false) are typed in the Render dashboard, never here.
+services:
+  - type: web
+    name: gated-community-kitchen
+    runtime: python
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    # Keep 1 worker: the payment lock and the login limit live in one process.
+    startCommand: gunicorn app:app --workers 1 --threads 8 --timeout 120
+    healthCheckPath: /api/health
+    envVars:
+      - key: MONGO_URI
+        sync: false
+      - key: ADMIN_DEFAULT_PASSWORD
+        sync: false
+      - key: DEMO_PASSWORD
+        sync: false
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: MONGO_DB_NAME
+        value: gated_community_kitchen
+      - key: SESSION_COOKIE_SECURE
+        value: "1"
+      - key: PYTHON_VERSION
+        value: 3.13.12
+      - key: LOG_PROXY_INFO
+        value: "1"
