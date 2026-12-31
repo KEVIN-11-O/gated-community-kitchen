@@ -2043,6 +2043,10 @@
             <button class="btn btn-outline-burgundy" id="ordersTab-cancelled" onclick="myOrdersFilter='cancelled'; renderOrdersViews()">Cancelled Orders</button>
           </div>
         </div>
+        <div id="customerRatePrompt" class="d-none card-cream p-3 mb-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <span class="fw-semibold" id="customerRatePromptText"></span>
+          <button type="button" class="btn btn-sm btn-burgundy px-3" onclick="openOrdersToRate()">Rate now</button>
+        </div>
         <div class="row g-3 mb-5" id="customerOrdersList"></div>
         <div class="card-clean p-4">
           <h5 class="fw-bold mb-3"><i class="bi bi-star-fill text-warning me-2"></i>Community Reviews &amp; Ratings</h5>
@@ -3258,7 +3262,7 @@
             <option value="customer_delivery">Delivery Partner</option>
             <option value="customer_support">Admin Support</option>
           </select>
-          <select id="floatingChatChefSelect" class="form-select form-select-sm" aria-label="Select Home Chef" onchange="onFloatingChatThreadChange()"></select>
+          <select id="floatingChatChefSelect" class="form-select form-select-sm" aria-label="Select Home Chef" onchange="document.getElementById('floatingChatOrderSelect').value='GENERAL'; onFloatingChatThreadChange()"></select>
           <select id="floatingChatOrderSelect" class="form-select form-select-sm" aria-label="Order Thread" onchange="onFloatingChatThreadChange()"></select>
           <select id="floatingChatCustomerSelect" class="form-select form-select-sm d-none" aria-label="Customer Filter" onchange="onFloatingChatThreadChange()"></select>
           <select id="floatingChatRecipientSelect" class="form-select form-select-sm d-none" aria-label="Customer Thread" onchange="onFloatingChatThreadChange()"></select>
@@ -4084,6 +4088,9 @@
         ordSel.innerHTML = `<option value="GENERAL">General Conversation</option>` + orders.map(o => `<option value="${o.id}">${o.id} — ${o.customerName || "Resident"}</option>`).join("");
         if (prev && (prev === "GENERAL" || orders.some(o => o.id === prev))) ordSel.value = prev;
         ordSel.classList.toggle("d-none", channel === "customer_support");
+        // An order belongs to one kitchen: show (and message) that kitchen.
+        const ordChefEmail = String((orders.find(o => o.id === ordSel.value) || {}).chef_email || "").toLowerCase();
+        if (loggedInRole === "customer" && chefSel && ordChefEmail && [...chefSel.options].some(op => op.value === ordChefEmail)) chefSel.value = ordChefEmail;
       }
 
       const DEFAULT_USER_AVATAR = "/static/images/avatars/female_1.jpg";
@@ -4278,7 +4285,6 @@
       renderRoleChatPanels();
       renderTrackingPage();
       renderAdminSupportInbox();
-      showToast("Message sent!");
     }
 
     // =========================================================================
@@ -5923,7 +5929,6 @@
       if (inp) inp.value = "";
       renderTrackingPage();
       renderRoleChatPanels();
-      showToast(`Message sent (${channel === "customer_chef" ? "Chef" : "Delivery Partner"})!`);
     }
 
     function renderTrackingPage() {
@@ -5969,6 +5974,11 @@
       const otpHtml = loggedInRole === "admin"
         ? `<code style="font-size:0.95rem;letter-spacing:0;">Hidden (customer only)</code>`
         : `<code>${ord.otp || "----"}</code><div class="small text-muted mt-1">Share this code only at your door</div>`;
+      // A half-typed chat message for this order survives the redraw.
+      const keptChat = box.dataset.orderId === ord.id
+        ? ["custChefChatInput", "custDelChatInput"].map(id => [id, document.getElementById(id)?.value || ""])
+        : [];
+      box.dataset.orderId = ord.id;
       box.innerHTML = `
         <div class="trk-summary mb-4">
           <div class="d-flex flex-wrap justify-content-between gap-3">
@@ -6013,6 +6023,7 @@
               </div>`;
           }).join("")}
         </div>
+        ${isDelivered && loggedInRole === "customer" && (!ord.reviewed || !ord.delivery_reviewed) ? `<div class="card-cream p-3 mb-3 d-flex flex-wrap justify-content-between align-items-center gap-2"><span class="fw-semibold">Delivered. How was it?</span><button type="button" class="btn btn-sm btn-burgundy px-3" onclick="openOrdersToRate()">Rate this order</button></div>` : ""}
         <div class="row g-3 pt-3 border-top">
           <div class="col-md-6">
             <div class="p-3 rounded border bg-light h-100 d-flex flex-column">
@@ -6039,7 +6050,15 @@
             </div>
           </div>
         </div>`;
-      const ordChefObj = ord && Array.isArray(chefsList)
+      keptChat.forEach(([id, v]) => { const el = document.getElementById(id); if (el && v) el.value = v; });
+      renderTrackingChats();
+    }
+
+    // Only the two message lists of the tracking page (live chat refresh), so the inputs are left alone.
+    function renderTrackingChats() {
+      const ord = orders.find(o => o.id === document.getElementById("orderTrackingContent")?.dataset.orderId);
+      if (!ord) return;
+      const ordChefObj = Array.isArray(chefsList)
         ? chefsList.find(c => c.kitchen_name === ord.chefName || c.name === ord.chefName)
         : null;
       renderChatBubbles(ord.id, "customer_chef", "custChefChatList", customerProfileData.email || "", (ordChefObj && ordChefObj.email) || "");
@@ -6062,7 +6081,35 @@
       renderOrdersViews();
     }
 
+    // Delivered orders whose food or delivery the customer has not rated yet.
+    function ordersToRate() {
+      if (loggedInRole !== "customer") return [];
+      return orders.filter(o => (o.status === "Order Delivered" || o.status === "Delivered") && (!o.reviewed || !o.delivery_reviewed));
+    }
+
+    function openOrdersToRate() {
+      myOrdersFilter = "completed";
+      navigateCustomerPage("orders");
+      renderOrdersViews();
+    }
+
+    // Redrawing a list (every 20 s) must not wipe a rating or comment the customer has not submitted yet.
+    function keepFieldValues(box, redraw) {
+      const kept = {};
+      box.querySelectorAll("input[id], select[id]").forEach(el => { if (el.value) kept[el.id] = el.value; });
+      redraw();
+      Object.keys(kept).forEach(id => { const el = document.getElementById(id); if (el && box.contains(el)) el.value = kept[id]; });
+    }
+
     function renderOrdersViews() {
+      const toRate = ordersToRate();
+      const ratePrompt = document.getElementById("customerRatePrompt");
+      if (ratePrompt) {
+        ratePrompt.classList.toggle("d-none", !toRate.length || myOrdersFilter === "completed");
+        ratePrompt.classList.toggle("d-flex", Boolean(toRate.length) && myOrdersFilter !== "completed");
+        const promptText = document.getElementById("customerRatePromptText");
+        if (promptText) promptText.textContent = toRate.length === 1 ? "How was your food? 1 delivered order is waiting for your rating." : `How was your food? ${toRate.length} delivered orders are waiting for your rating.`;
+      }
       const tCur = document.getElementById("ordersTab-current");
       const tComp = document.getElementById("ordersTab-completed");
       const tCanc = document.getElementById("ordersTab-cancelled");
@@ -6082,7 +6129,7 @@
 
       const custOrdersEl = document.getElementById("customerOrdersList");
       if (custOrdersEl) {
-        custOrdersEl.innerHTML = filteredOrders.length ? filteredOrders.map(o => {
+        keepFieldValues(custOrdersEl, () => { custOrdersEl.innerHTML = filteredOrders.length ? filteredOrders.map(o => {
           const itemRows = Array.isArray(o.items) && o.items.length
             ? o.items.map(it => {
                 const matchedDish = dishes.find(x => x.id === it.id);
@@ -6125,37 +6172,38 @@
                     <div class="p-2 rounded bg-light border">
                       <div class="small fw-bold mb-1" style="color:#1F4D3A;">Home Chef Food Feedback</div>
                       <div class="d-flex flex-wrap gap-1 mb-1">
-                        <select id="rate-${o.id}" class="form-select form-select-sm" style="width:92px;"><option value="5">Food 5/5</option><option value="4">Food 4/5</option><option value="3">Food 3/5</option><option value="2">Food 2/5</option><option value="1">Food 1/5</option></select>
-                        <select id="rateQuality-${o.id}" class="form-select form-select-sm" style="width:96px;"><option value="5">Quality 5</option><option value="4">Quality 4</option><option value="3">Quality 3</option></select>
-                        <select id="rateTaste-${o.id}" class="form-select form-select-sm" style="width:88px;"><option value="5">Taste 5</option><option value="4">Taste 4</option><option value="3">Taste 3</option></select>
-                        <select id="ratePkg-${o.id}" class="form-select form-select-sm" style="width:92px;"><option value="5">Pack 5</option><option value="4">Pack 4</option><option value="3">Pack 3</option></select>
+                        <select id="rate-${o.id}" class="form-select form-select-sm" aria-label="Food rating" style="width:128px;"><option value="">Food</option><option value="5">Food 5/5</option><option value="4">Food 4/5</option><option value="3">Food 3/5</option><option value="2">Food 2/5</option><option value="1">Food 1/5</option></select>
+                        <select id="rateQuality-${o.id}" class="form-select form-select-sm" aria-label="Quality rating" style="width:128px;"><option value="">Quality</option><option value="5">Quality 5/5</option><option value="4">Quality 4/5</option><option value="3">Quality 3/5</option><option value="2">Quality 2/5</option><option value="1">Quality 1/5</option></select>
+                        <select id="rateTaste-${o.id}" class="form-select form-select-sm" aria-label="Taste rating" style="width:128px;"><option value="">Taste</option><option value="5">Taste 5/5</option><option value="4">Taste 4/5</option><option value="3">Taste 3/5</option><option value="2">Taste 2/5</option><option value="1">Taste 1/5</option></select>
+                        <select id="ratePkg-${o.id}" class="form-select form-select-sm" aria-label="Packaging rating" style="width:128px;"><option value="">Packaging</option><option value="5">Packaging 5/5</option><option value="4">Packaging 4/5</option><option value="3">Packaging 3/5</option><option value="2">Packaging 2/5</option><option value="1">Packaging 1/5</option></select>
                       </div>
-                      <input type="text" id="rev-${o.id}" class="form-control form-control-sm" placeholder="Food quality, taste & packaging comment (visible to Chef)..." />
+                      <input type="text" id="rev-${o.id}" class="form-control form-control-sm" placeholder="Comment for the chef (optional)" />
                     </div>` : `<div class="small text-success fw-semibold">Chef Food Feedback Saved (${o.customerRating}/5)</div>`}
                     ${!o.delivery_reviewed ? `
                     <div class="p-2 rounded bg-light border">
                       <div class="small fw-bold mb-1" style="color:#D9622B;">Delivery Experience Feedback</div>
                       <div class="d-flex flex-wrap gap-1 mb-1">
-                        <select id="rateDelivery-${o.id}" class="form-select form-select-sm" style="width:96px;"><option value="5">Del 5/5</option><option value="4">Del 4/5</option><option value="3">Del 3/5</option><option value="2">Del 2/5</option><option value="1">Del 1/5</option></select>
-                        <select id="rateDelBehaviour-${o.id}" class="form-select form-select-sm" style="width:104px;"><option value="5">Behaviour 5</option><option value="4">Behaviour 4</option><option value="3">Behaviour 3</option></select>
-                        <select id="rateDelPkg-${o.id}" class="form-select form-select-sm" style="width:104px;"><option value="5">Handling 5</option><option value="4">Handling 4</option><option value="3">Handling 3</option></select>
+                        <select id="rateDelivery-${o.id}" class="form-select form-select-sm" aria-label="Delivery rating" style="width:128px;"><option value="">Delivery</option><option value="5">Delivery 5/5</option><option value="4">Delivery 4/5</option><option value="3">Delivery 3/5</option><option value="2">Delivery 2/5</option><option value="1">Delivery 1/5</option></select>
+                        <select id="rateDelBehaviour-${o.id}" class="form-select form-select-sm" aria-label="Behaviour rating" style="width:128px;"><option value="">Behaviour</option><option value="5">Behaviour 5/5</option><option value="4">Behaviour 4/5</option><option value="3">Behaviour 3/5</option><option value="2">Behaviour 2/5</option><option value="1">Behaviour 1/5</option></select>
+                        <select id="rateDelPkg-${o.id}" class="form-select form-select-sm" aria-label="Handling rating" style="width:128px;"><option value="">Handling</option><option value="5">Handling 5/5</option><option value="4">Handling 4/5</option><option value="3">Handling 3/5</option><option value="2">Handling 2/5</option><option value="1">Handling 1/5</option></select>
                       </div>
-                      <input type="text" id="revDelivery-${o.id}" class="form-control form-control-sm" placeholder="Delivery timing & behaviour feedback (visible to Delivery)..." />
+                      <input type="text" id="revDelivery-${o.id}" class="form-control form-control-sm" placeholder="Comment for the delivery partner (optional)" />
                     </div>` : `<div class="small text-success fw-semibold">Delivery Feedback Saved (${o.delivery_rating}/5)</div>`}
                     <button type="button" class="btn btn-sm btn-gold px-3 align-self-end" onclick="submitOrderReview('${o.id}')">Submit Feedback</button>
                   </div>`}
             </div>
           </div></div>`;
-        }).join("") : `<div class="col-12"><div class="card-cream p-4 text-center text-muted">No ${myOrdersFilter} orders found.</div></div>`;
+        }).join("") : `<div class="col-12"><div class="card-cream p-4 text-center text-muted">No ${myOrdersFilter} orders found.</div></div>`; });
       }
 
       const commRevEl = document.getElementById("customerCommunityReviews");
       if (commRevEl) {
         commRevEl.innerHTML = reviews.map(r => `
           <div class="col-md-6"><div class="p-3 card-cream h-100">
-            <div class="d-flex justify-content-between"><strong>${r.customer_name} (${r.flat_no})</strong><span class="fw-bold" style="color:#D9622B;">${r.rating} / 5</span></div>
-            <div class="small text-muted mt-1">"${r.comment}"</div>
-          </div></div>`).join("");
+            <div class="d-flex justify-content-between"><strong>${r.customer_name || "Resident"}</strong><span class="fw-bold" style="color:#D9622B;">${r.rating} / 5</span></div>
+            ${r.chef_name ? `<div class="small" style="color:#4A5048;">${r.chef_name}</div>` : ""}
+            ${r.comment || r.delivery_comment ? `<div class="small text-muted mt-1">"${r.comment || r.delivery_comment}"</div>` : ""}
+          </div></div>`).join("") || `<div class="col-12 small text-muted">No reviews yet. Be the first to rate an order.</div>`;
       }
 
       const chefOrdersEl = document.getElementById("chefOrdersList");
@@ -7059,7 +7107,6 @@
       if (inp) inp.value = "";
       renderRoleChatPanels();
       renderTrackingPage();
-      showToast("Chat reply sent!");
     }
 
     function renderRoleChatPanels() {

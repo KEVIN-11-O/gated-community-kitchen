@@ -837,10 +837,13 @@
     const delPkgEl = document.getElementById(`rateDelPkg-${orderId}`);
     const deliveryComment = (document.getElementById(`revDelivery-${orderId}`)?.value || "").trim();
 
-    const hasFood = Boolean(comment);
-    const hasDel = Boolean(deliveryComment);
+    // Stars are enough; a comment is optional, but a comment alone needs its star rating.
+    if (comment && !ratingVal) return showToast("Please choose a food rating (1 to 5) too.");
+    if (deliveryComment && !delRateEl?.value) return showToast("Please choose a delivery rating (1 to 5) too.");
+    const hasFood = Boolean(ratingVal);
+    const hasDel = Boolean(delRateEl?.value);
     if (!hasFood && !hasDel) {
-      return showToast("Please write a food review for the Home Chef or a delivery review for the Delivery Partner.");
+      return showToast("Please choose a food rating or a delivery rating first.");
     }
 
     const orderObj = orders.find((x) => x.id === orderId);
@@ -878,7 +881,7 @@
         }
       }
       if (res.review) reviews.unshift(res.review);
-      renderAll();
+      renderOrdersViews();  // not renderAll(): that can leave the My Orders page
       showToast(`Thank you! Feedback submitted cleanly for ${orderId}.`);
     } catch (err) {
       showToast(err.message || "Could not submit review");
@@ -1284,6 +1287,128 @@
     }
   };
 
+  // ---------------------------------------------------------------- chat: sending and receiving
+  let chatSending = 0;      // messages on their way to the server
+  let chatVersion = 0;      // changes with every send, so an older answer never overwrites a newer list
+  let chatPollBusy = false;
+  let chatTick = 0;
+
+  function isDoneOrder(o) {
+    return ["Order Delivered", "Delivered", "Cancelled", "Rejected by Home Chef"].includes(o.status);
+  }
+
+  // "General" has no receiver of its own for riders (and none for a chef or rider who writes first),
+  // so use the current order with that person, if there is one.
+  function chatOrderFor(orderId, channel, custEmail) {
+    if (orderId && orderId !== "GENERAL") return orderId;
+    const me = String(customerProfileData?.email || "").toLowerCase();
+    const cust = String(custEmail || "").toLowerCase();
+    if (sessionRole === "customer" && channel !== "customer_delivery") return "GENERAL";
+    const fits = orders.filter((o) => {
+      const rider = String(o.deliveryPartnerEmail || "").toLowerCase();
+      if (channel !== "customer_chef" && !rider) return false;
+      if (sessionRole === "delivery" && rider !== me) return false;
+      if (sessionRole !== "customer" && channel !== "delivery_chef" && String(o.customerEmail || "").toLowerCase() !== cust) return false;
+      return true;
+    });
+    return (fits.find((o) => !isDoneOrder(o)) || fits[0] || { id: "GENERAL" }).id;
+  }
+
+  function renderChatViews() {
+    renderFloatingChatMessages();
+    renderRoleChatPanels();
+    renderTrackingChats();
+    const inbox = document.getElementById("adminSupportChatInbox");
+    const replying = inbox && [...inbox.querySelectorAll("input")].some((i) => i.value || i === document.activeElement);
+    if (sessionRole === "admin" && !replying) renderAdminSupportInbox();
+  }
+
+  // Shows the message at once, then swaps it for the saved one. If saving fails it is taken back
+  // and the text returns to the box, so nobody believes a lost message was sent.
+  async function deliverChatMessage(showLocal, payload, inputId, txt) {
+    const before = chatMessages.length;
+    chatSending += 1;
+    showLocal();
+    const local = chatMessages.length > before ? chatMessages[chatMessages.length - 1] : null;
+    const dropLocal = () => {
+      const i = local ? chatMessages.indexOf(local) : -1;
+      if (i >= 0) chatMessages.splice(i, 1);
+    };
+    try {
+      const res = await apiJson("/api/sync", { method: "POST", body: JSON.stringify(payload) });
+      dropLocal();
+      if (res.chatMessage && !chatMessages.some((m) => m._id && m._id === res.chatMessage._id)) chatMessages.push(res.chatMessage);
+      if (res.conversation && Array.isArray(window.conversationsList)) {
+        const idx = window.conversationsList.findIndex((c) => c.conversation_id === res.conversation.conversation_id);
+        if (idx >= 0) window.conversationsList[idx] = res.conversation;
+        else window.conversationsList.unshift(res.conversation);
+      }
+      showToast("Message sent!");
+    } catch (err) {
+      dropLocal();
+      const inp = document.getElementById(inputId);
+      if (inp && !inp.value) inp.value = txt;
+      showToast(err.message || "Message not sent. Please try again.");
+    } finally {
+      chatSending -= 1;
+      chatVersion += 1;
+      renderChatViews();
+    }
+  }
+
+  // With the chat box closed, have it open on the conversation of the newest message.
+  function pointFloatingChatAt(m) {
+    const box = document.getElementById("gckFloatingChatBox");
+    if (!box || !box.classList.contains("d-none")) return;
+    const pick = (id, value) => {
+      const el = document.getElementById(id);
+      if (el && value && [...el.options].some((op) => op.value === value)) el.value = value;
+    };
+    pick("floatingChatChannelSelect", m.channel);
+    pick("floatingChatOrderSelect", "GENERAL");
+    renderFloatingChatMessages();
+    if (sessionRole === "customer") pick("floatingChatChefSelect", String(m.chef_email || "").toLowerCase());
+    pick("floatingChatCustomerSelect", String(m.customer_email || "").toLowerCase());
+    pick("floatingChatRecipientSelect", String(m.customer_email || "").toLowerCase());
+  }
+
+  function isChatOnScreen() {
+    return ["floatingChatMessages", "custChefChatList", "chefChatMessagesList", "delChatMessagesList", "adminSupportChatInbox"]
+      .some((id) => (document.getElementById(id)?.getClientRects().length || 0) > 0);
+  }
+
+  // Messages from other people used to appear only after a page reload.
+  async function refreshChatLive() {
+    if (!sessionRole || document.hidden || chatPollBusy || chatSending) return;
+    const version = chatVersion;
+    const role = sessionRole;
+    chatPollBusy = true;
+    try {
+      const res = await apiJson("/api/chat/messages", { method: "GET" });
+      if (!Array.isArray(res.messages) || chatSending || version !== chatVersion || role !== sessionRole) return;
+      const known = new Set(chatMessages.map((m) => m._id));
+      const incoming = res.messages.filter((m) => !known.has(m._id) && m.sender_role !== role);
+      if (res.messages.length === chatMessages.length && res.messages.every((m) => known.has(m._id))) return;
+      chatMessages.splice(0, chatMessages.length, ...res.messages);
+      if (incoming.length) {
+        const last = incoming[incoming.length - 1];
+        window.setFloatingChatDisplayCleared(false);
+        pointFloatingChatAt(last);
+        showToast(`New message from ${last.sender_name || "a resident"}`);
+      }
+      renderChatViews();
+    } catch (_) {
+    } finally {
+      chatPollBusy = false;
+    }
+  }
+  // Every 5 s while a chat is on screen, otherwise every 15 s.
+  setInterval(() => {
+    chatTick += 1;
+    if (chatTick % 3 === 0 || isChatOnScreen()) refreshChatLive();
+  }, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshChatLive(); });
+
   window.sendCustomerChat = async function (orderId, channel, inputId) {
     const inp = document.getElementById(inputId);
     const txt = (inp?.value || "").trim();
@@ -1294,29 +1419,16 @@
       : null;
     const chefEmailVal = (chefObj && chefObj.email) || "";
     const chefNameVal = (ordObj && ordObj.chefName) || (chefObj && (chefObj.kitchen_name || chefObj.name)) || "";
-    if (origSendCustomerChat) origSendCustomerChat(orderId, channel, inputId);
-    try {
-      const res = await apiJson("/api/sync", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "send_chat_message",
-          orderId: orderId || "GENERAL",
-          channel,
-          message: txt,
-          customerEmail: customerProfileData?.email || "",
-          recipientEmail: channel === "customer_chef" && chefEmailVal ? chefEmailVal : (customerProfileData?.email || ""),
-          chefEmail: chefEmailVal,
-          chefName: chefNameVal,
-        }),
-      });
-      if (res.chatMessage && !chatMessages.some(m => m.created_at === res.chatMessage.created_at && m.message === res.chatMessage.message)) {
-        chatMessages.push(res.chatMessage);
-        renderFloatingChatMessages();
-        renderTrackingPage();
-      }
-    } catch (err) {
-      showToast(err.message || "Could not send chat message");
-    }
+    await deliverChatMessage(() => { if (origSendCustomerChat) origSendCustomerChat(orderId, channel, inputId); }, {
+      action: "send_chat_message",
+      orderId: orderId || "GENERAL",
+      channel,
+      message: txt,
+      customerEmail: customerProfileData?.email || "",
+      recipientEmail: channel === "customer_chef" && chefEmailVal ? chefEmailVal : (customerProfileData?.email || ""),
+      chefEmail: chefEmailVal,
+      chefName: chefNameVal,
+    }, inputId, txt);
   };
 
   window.sendRoleChatMessage = async function (senderRole, channel) {
@@ -1325,8 +1437,8 @@
     const activeChannel = senderRole === "chef"
       ? (document.getElementById("chefChatChannelSelect")?.value || channel || "customer_chef")
       : (document.getElementById("delChatChannelSelect")?.value || channel || "customer_delivery");
-    const orderId = document.getElementById(selId)?.value || (orders[0] && orders[0].id) || "GENERAL";
     const custSelectId = senderRole === "chef" ? "chefChatCustomerSelect" : "delChatCustomerSelect";
+    const orderId = chatOrderFor(document.getElementById(selId)?.value || "GENERAL", activeChannel, document.getElementById(custSelectId)?.value);
     const orderObj = orders.find((x) => x.id === orderId);
     const customerEmail = document.getElementById(custSelectId)?.value || orderObj?.customerEmail || "";
     const inp = document.getElementById(inpId);
@@ -1335,42 +1447,24 @@
     if (senderRole === "chef" && activeChannel === "delivery_chef" && (!orderObj || !orderObj.deliveryPartnerEmail)) {
       return showToast("Select an order with an Assigned Delivery Partner to message dispatch.");
     }
-    if (origSendRoleChatMessage) origSendRoleChatMessage(senderRole, activeChannel);
-    try {
-      const res = await apiJson("/api/sync", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "send_chat_message",
-          orderId,
-          channel: activeChannel,
-          message: txt,
-          customerEmail: activeChannel === "delivery_chef" ? "" : customerEmail,
-          recipientEmail: activeChannel === "delivery_chef" ? (orderObj?.deliveryPartnerEmail || "") : customerEmail,
-          chefEmail: senderRole === "chef" ? (customerProfileData?.email || "") : (orderObj?.chef_email || ""),
-          chefName: senderRole === "chef" ? (chefProfileData?.kitchen_name || chefProfileData?.name || "") : (orderObj?.chefName || ""),
-          deliveryPartnerEmail: orderObj?.deliveryPartnerEmail || "",
-        }),
-      });
-      if (res.conversation && Array.isArray(window.conversationsList)) {
-        const idx = window.conversationsList.findIndex(c => c.conversation_id === res.conversation.conversation_id);
-        if (idx >= 0) window.conversationsList[idx] = res.conversation;
-        else window.conversationsList.unshift(res.conversation);
-      }
-      if (res.chatMessage && !chatMessages.some(m => m.created_at === res.chatMessage.created_at && m.message === res.chatMessage.message)) {
-        chatMessages.push(res.chatMessage);
-        renderFloatingChatMessages();
-        renderRoleChatPanels();
-      }
-    } catch (err) {
-      showToast(err.message || "Could not send reply");
-    }
+    await deliverChatMessage(() => { if (origSendRoleChatMessage) origSendRoleChatMessage(senderRole, activeChannel); }, {
+      action: "send_chat_message",
+      orderId,
+      channel: activeChannel,
+      message: txt,
+      customerEmail: activeChannel === "delivery_chef" ? "" : customerEmail,
+      recipientEmail: activeChannel === "delivery_chef" ? (orderObj?.deliveryPartnerEmail || "") : customerEmail,
+      chefEmail: senderRole === "chef" ? (customerProfileData?.email || "") : (orderObj?.chef_email || ""),
+      chefName: senderRole === "chef" ? (chefProfileData?.kitchen_name || chefProfileData?.name || "") : (orderObj?.chefName || ""),
+      deliveryPartnerEmail: orderObj?.deliveryPartnerEmail || "",
+    }, inpId, txt);
   };
 
   window.sendFloatingChatMessage = async function () {
     const channel = document.getElementById("floatingChatChannelSelect")?.value || (loggedInRole === "chef" ? "customer_chef" : "customer_delivery");
     const orderId = channel === "customer_support"
       ? "SUPPORT"
-      : (document.getElementById("floatingChatOrderSelect")?.value || "GENERAL");
+      : chatOrderFor(document.getElementById("floatingChatOrderSelect")?.value || "GENERAL", channel, document.getElementById("floatingChatCustomerSelect")?.value);
     const inp = document.getElementById("floatingChatInput");
     const txt = (inp?.value || "").trim();
     if (!txt) return showToast("Please type a message.");
@@ -1385,37 +1479,23 @@
     const targetRecipient = loggedInRole === "customer"
       ? (chefEmailVal || ordObj?.deliveryPartnerEmail || customerProfileData?.email || "")
       : (selectedCustEl?.value || document.getElementById("floatingChatRecipientSelect")?.value || ordObj?.customerEmail || "");
+    if (channel === "customer_delivery" && loggedInRole === "customer" && !ordObj?.deliveryPartnerEmail) {
+      return showToast("No delivery partner has accepted your order yet. You can message the Home Chef or Admin Support.");
+    }
     if (loggedInRole === "chef" && channel !== "customer_chef" && !(channel === "delivery_chef" && ordObj && ordObj.deliveryPartnerEmail)) {
       return showToast("Select an order with an Assigned Delivery Partner to message dispatch.");
     }
-    if (origSendFloatingChatMessage) origSendFloatingChatMessage();
-    try {
-      const res = await apiJson("/api/sync", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "send_chat_message",
-          orderId,
-          channel,
-          message: txt,
-          customerEmail: loggedInRole === "customer" ? (customerProfileData?.email || "") : targetRecipient,
-          recipientEmail: targetRecipient,
-          chefEmail: chefEmailVal,
-          chefName: chefNameVal,
-          deliveryPartnerEmail: ordObj?.deliveryPartnerEmail || "",
-        }),
-      });
-      if (res.conversation && Array.isArray(window.conversationsList)) {
-        const idx = window.conversationsList.findIndex(c => c.conversation_id === res.conversation.conversation_id);
-        if (idx >= 0) window.conversationsList[idx] = res.conversation;
-        else window.conversationsList.unshift(res.conversation);
-      }
-      if (res.chatMessage && !chatMessages.some(m => m.created_at === res.chatMessage.created_at && m.message === res.chatMessage.message)) {
-        chatMessages.push(res.chatMessage);
-        renderFloatingChatMessages();
-      }
-    } catch (err) {
-      showToast(err.message || "Could not send chat message");
-    }
+    await deliverChatMessage(() => { if (origSendFloatingChatMessage) origSendFloatingChatMessage(); }, {
+      action: "send_chat_message",
+      orderId,
+      channel,
+      message: txt,
+      customerEmail: loggedInRole === "customer" ? (customerProfileData?.email || "") : targetRecipient,
+      recipientEmail: targetRecipient,
+      chefEmail: chefEmailVal,
+      chefName: chefNameVal,
+      deliveryPartnerEmail: ordObj?.deliveryPartnerEmail || "",
+    }, "floatingChatInput", txt);
   };
 
   window.clearConversationHistory = async function (mode, channel, orderId, customerEmail) {
@@ -1447,25 +1527,16 @@
     const inp = document.getElementById(inputId);
     const txt = (inp?.value || "").trim();
     if (!txt) return showToast("Please type a reply.");
-    if (typeof window.appendLocalSupportReply === "function") {
-      window.appendLocalSupportReply(recipientEmail, txt);
-    }
     if (inp) inp.value = "";
-    try {
-      await apiJson("/api/sync", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "send_chat_message",
-          orderId: "SUPPORT",
-          channel: "customer_support",
-          recipientEmail,
-          message: txt,
-        }),
-      });
-      renderFloatingChatMessages();
-    } catch (err) {
-      showToast(err.message || "Could not send support reply");
-    }
+    await deliverChatMessage(() => {
+      if (typeof window.appendLocalSupportReply === "function") window.appendLocalSupportReply(recipientEmail, txt);
+    }, {
+      action: "send_chat_message",
+      orderId: "SUPPORT",
+      channel: "customer_support",
+      recipientEmail,
+      message: txt,
+    }, inputId, txt);
   };
 
   window.verifyDeliveryOtp = async function () {

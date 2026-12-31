@@ -4590,6 +4590,13 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
                         order_doc,
                     )
                 else:
+                    # A message about an order goes to a kitchen of that order, whatever the browser sent.
+                    order_chefs = {
+                        str(x or "").strip().lower()
+                        for x in [(order_doc or {}).get("chef_email"), *[it.get("chef_email") for it in ((order_doc or {}).get("items") or []) if isinstance(it, dict)]]
+                    } - {""}
+                    if order_chefs and str(payload.get("chefEmail") or "").strip().lower() not in order_chefs:
+                        payload = {**payload, "chefEmail": "", "chefName": ""}
                     chef_info = _resolve_chef_for_chat(
                         dbm,
                         str(payload.get("chefEmail") or (order_doc.get("chef_email") if order_doc else "") or "").strip().lower(),
@@ -4616,6 +4623,9 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
                     del_uid_val = del_rec["user_id"]
                     del_name_val = del_rec["name"]
                     del_avatar_val = del_rec["avatar"]
+
+            if channel == "customer_delivery" and role == "customer" and not del_email_val:
+                return jsonify({"error": "No delivery partner has accepted your order yet. You can message the Home Chef or Admin Support."}), 409
 
             # Determine explicit receiver metadata
             if channel == "customer_chef":

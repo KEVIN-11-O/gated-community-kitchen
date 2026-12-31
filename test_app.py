@@ -2280,6 +2280,45 @@ class SecurityHardeningTestCase(unittest.TestCase):
         # Every "+" (cards and dish page share one stepper) stops at stock.
         self.assertIn('${busy || atMax ? "disabled" : ""}', page)
 
+    def test_stars_alone_are_a_valid_review(self) -> None:
+        self._customer()
+        oid = self._order(method="COD").get_json()["order"]["id"]
+        res = self.client.post("/api/sync", json={"action": "submit_review", "orderId": oid, "rating": 4, "foodQualityRating": 4})
+        self.assertEqual(res.status_code, 201, res.get_json())
+        self.assertEqual(res.get_json()["review"]["food_rating"], 4)
+        self.assertIsNone(res.get_json()["review"]["delivery_rating"])
+        # No star is chosen for the customer, and a redraw keeps what they chose.
+        page = self._page()
+        self.assertIn('<option value="">Food</option>', page)
+        self.assertIn("keepFieldValues(custOrdersEl", page)
+
+    def test_chat_is_received_without_a_reload(self) -> None:
+        js = self._sync_js()
+        self.assertIn('apiJson("/api/chat/messages"', js)
+        self.assertIn("setInterval(() => {\n    chatTick += 1;", js.replace("\r\n", "\n"))
+        self._customer()
+        self.client.post("/api/sync", json={
+            "action": "send_chat_message", "orderId": "GENERAL", "channel": "customer_chef",
+            "chefEmail": "antony.chef@emeraldheights.in", "message": "Less spicy please",
+        })
+        for email, seen in (("antony.chef@emeraldheights.in", True), ("priya.chef@emeraldheights.in", False)):
+            self.client.post("/api/auth/logout")
+            self._login("chef", email, "chef123")
+            msgs = self.client.get("/api/chat/messages").get_json()["messages"]
+            self.assertEqual(any(m["message"] == "Less spicy please" for m in msgs), seen, email)
+
+    def test_order_chat_goes_to_the_kitchen_of_the_order(self) -> None:
+        self._customer()
+        oid = self._order(method="COD").get_json()["order"]["id"]  # dish 101 is Priya's
+        res = self.client.post("/api/sync", json={
+            "action": "send_chat_message", "orderId": oid, "channel": "customer_chef",
+            "chefEmail": "antony.chef@emeraldheights.in", "message": "Is it ready?",
+        })
+        self.assertEqual(res.get_json()["chatMessage"]["chef_email"], "priya.chef@emeraldheights.in")
+        # Nobody would receive this one, so the customer is told instead.
+        res = self.client.post("/api/sync", json={"action": "send_chat_message", "orderId": oid, "channel": "customer_delivery", "message": "Where are you?"})
+        self.assertEqual(res.status_code, 409)
+
     def test_review_form_only_after_delivery(self) -> None:
         self.assertIn('${!(o.status === "Order Delivered" || o.status === "Delivered") ? "" : o.reviewed', self._page())
 
