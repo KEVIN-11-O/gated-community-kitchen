@@ -21,7 +21,7 @@ for _name in ("DEMO_PASSWORD", "RENDER", "PROXY_COUNT", "LOG_PROXY_INFO"):
 
 from pymongo.errors import ServerSelectionTimeoutError
 
-from app import create_app
+from app import INDIA_TZ, _doc_date_str, create_app
 from db import COLLECTIONS, DatabaseManager, _mask_mongo_uri, reset_db_manager_for_tests
 
 
@@ -2280,6 +2280,49 @@ class SecurityHardeningTestCase(unittest.TestCase):
         # Every "+" (cards and dish page share one stepper) stops at stock.
         self.assertIn('${busy || atMax ? "disabled" : ""}', page)
 
+    def test_chef_sales_page_periods_calendar_and_day(self) -> None:
+        orders = self.dbm.collection("orders")
+        orders.delete_many({})
+        now = datetime.now(INDIA_TZ)
+        day = lambda n: (now - timedelta(days=n)).strftime("%Y-%m-%d")
+        priya, kitchen = "priya.chef@emeraldheights.in", "Priya's Home Kitchen"
+        for n, (back, total, status, who, mail) in enumerate((
+            (0, 100, "Order Placed", kitchen, priya), (0, 900, "Cancelled", kitchen, priya),
+            (1, 200, "Order Delivered", kitchen, priya), (2, 300, "Order Delivered", kitchen, priya),
+            (6, 400, "Order Delivered", kitchen, priya), (7, 50, "Order Delivered", kitchen, priya),
+            (1, 777, "Order Delivered", "Antony's Kitchen", "antony.chef@emeraldheights.in"),
+        )):
+            orders.insert_one({"id": f"#S{n}", "chefName": who, "chef_email": mail, "total": total, "status": status, "order_date": day(back),
+                               "otp": "1234", "pickup_otp": "5678", "items": [{"name": "Idly", "qty": 1, "price": total, "chef": who, "chef_email": mail}]})
+        self.assertEqual(self.client.get("/api/chef/sales").status_code, 401)
+        self._customer()
+        self.assertEqual(self.client.get("/api/chef/sales").status_code, 403)
+        self._login("chef", priya, "chef123")
+        res = self.client.get("/api/chef/sales").get_json()
+        got = {p["key"]: (p["total_sales"], p["orders_count"]) for p in res["periods"]}
+        self.assertEqual((got["today"], got["yesterday"], got["day_before"], got["week"]), ((100, 1), (200, 1), (300, 1), (1000, 4)))
+        self.assertEqual(got["month"][0] + got["last_month"][0], 1050)
+        # One chosen day: Antony's order is not there, and no OTP is sent.
+        res = self.client.get(f"/api/chef/sales?from={day(1)}&to={day(1)}&month={day(1)[:7]}").get_json()
+        self.assertEqual((res["selected"]["total_sales"], res["selected"]["chef_net_earnings"]), (200, 180))
+        self.assertEqual([o["id"] for o in res["selected"]["orders"]], ["#S2"])
+        self.assertEqual(res["selected"]["dishes"], [{"dish_name": "Idly", "qty": 1, "revenue": 200}])
+        self.assertEqual({d["date"]: d["total_sales"] for d in res["days"]}[day(1)], 200)
+        self.assertNotIn("5678", str(res))
+        # A cancelled order is listed but never counted.
+        res = self.client.get("/api/chef/sales").get_json()["selected"]
+        self.assertEqual((len(res["orders"]), res["total_sales"]), (2, 100))
+        for bad in ("from=2026-13-45", "from=abc&to=1", "month=2026-99", "month=9999999"):
+            self.assertEqual(self.client.get(f"/api/chef/sales?{bad}").status_code, 200, bad)
+
+    def test_sales_days_follow_indian_time(self) -> None:
+        # 1:30 AM on 1 January in India is still 31 December in UTC.
+        late = "2026-12-31T20:00:00+00:00"
+        self.assertEqual(_doc_date_str({"order_date": "2026-12-31", "created_at": late}, ""), "2027-01-01")
+        self.assertEqual(_doc_date_str({"order_date": "2027-01-01", "created_at": late}, ""), "2027-01-01")
+        self.assertEqual(_doc_date_str({"order_date": "2026-12-31", "created_at": "2026-12-31T10:00:00+00:00"}, ""), "2026-12-31")
+        self.assertEqual(_doc_date_str({"order_date": "2026-12-20"}, ""), "2026-12-20")
+
     def test_stars_alone_are_a_valid_review(self) -> None:
         self._customer()
         oid = self._order(method="COD").get_json()["order"]["id"]
@@ -2959,8 +3002,8 @@ class SecurityHardeningTestCase(unittest.TestCase):
     # ------------------------------------------------------------------ chef portal fixes
     def test_chef_daily_earnings_count_only_today(self) -> None:
         # "Daily" cards showed all-time totals; yesterday's orders must not count as today's.
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+        today = datetime.now(INDIA_TZ).strftime("%Y-%m-%d")
+        yesterday = (datetime.now(INDIA_TZ) - timedelta(days=1)).strftime("%Y-%m-%d")
         orders = self.dbm.collection("orders")
         orders.delete_many({})
         kitchen = "Priya's Home Kitchen"
@@ -3520,7 +3563,7 @@ class SecurityHardeningTestCase(unittest.TestCase):
         dosa = self.dbm.collection("food_items").find_one({"id": 102})
         expected_total = dosa["price"] * 3 + idly_order["total"]
         ins = self.client.get("/api/chef/insights").get_json()
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today = datetime.now(INDIA_TZ).strftime("%Y-%m-%d")
         cards = ins["daily_earnings"]
         chart_gross = sum(d["gross"] for d in ins["sales_by_day"] if d["date"] == today)
         chart_net = sum(d["net"] for d in ins["sales_by_day"] if d["date"] == today)

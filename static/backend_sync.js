@@ -592,6 +592,25 @@
   }
   setInterval(refreshChefStockLive, 20000);
 
+  // My Sales (chef). Only the newest answer is drawn, so quick taps never show an older day.
+  let chefSalesAsk = 0;
+  window.loadChefSales = async function (quiet) {
+    if (sessionRole !== "chef") return;
+    const ask = ++chefSalesAsk;
+    const q = new URLSearchParams(chefSalesView).toString();
+    try {
+      const res = await apiJson(`/api/chef/sales?${q}`, { method: "GET" });
+      if (ask !== chefSalesAsk || sessionRole !== "chef") return;
+      chefSalesReport = res;
+      renderChefSales();
+    } catch (err) {
+      if (!quiet) showToast(err.message || "Could not load your sales");
+    }
+  };
+  setInterval(() => {
+    if (sessionRole === "chef" && !document.hidden && document.getElementById("chef-sales-pane")?.classList.contains("active")) window.loadChefSales(true);
+  }, 20000);
+
   // Every 20 s: the notification bell and order statuses follow what the other people did (no reload needed).
   // Lists are not redrawn while someone is typing in a field, so an OTP or review being typed is kept.
   async function refreshNotificationsAndOrdersLive() {

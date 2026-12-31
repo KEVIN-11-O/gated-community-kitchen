@@ -487,7 +487,24 @@ def _parse_order_items(o: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+# The community is in India: "today", "yesterday" and every sales day run from midnight to midnight there,
+# whatever time zone the server uses (Render runs on UTC).
+INDIA_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def _india_now() -> datetime:
+    return datetime.now(INDIA_TZ)
+
+
 def _doc_date_str(doc: Dict[str, Any], fallback_date: str) -> str:
+    """The Indian calendar day of an order. Older orders stored the UTC day, which put anything placed between
+    midnight and 5:30 AM on the day before, so that day is worked out again from created_at."""
+    stored = str(doc.get("order_date") or "").strip()[:10]
+    created = str(doc.get("created_at") or "").strip()
+    if len(created) > 10 and (not stored or created[:10] == stored) and not doc.get("date"):
+        created_dt = _parse_iso_dt(created)
+        if created_dt:
+            return created_dt.astimezone(INDIA_TZ).strftime("%Y-%m-%d")
     raw = str(doc.get("order_date") or doc.get("date") or doc.get("created_at") or "").strip()
     if len(raw) >= 10 and raw[4:5] == "-" and raw[7:8] == "-":
         return raw[:10]
@@ -632,7 +649,7 @@ def _compute_calendar_report(
     kitchen_name: str = "",
 ) -> Dict[str, Any]:
     """Compute daily calendar grid, selected day orders/items, and Daily/Weekly/Monthly summaries."""
-    now_dt = datetime.now(timezone.utc)
+    now_dt = _india_now()
     today_str = now_dt.strftime("%Y-%m-%d")
     if not month_str or not re.match(r"^\d{4}-\d{2}$", month_str):
         month_str = now_dt.strftime("%Y-%m")
@@ -715,13 +732,109 @@ def _compute_calendar_report(
     }
 
 
+def _compute_chef_sales(
+    dbm: DatabaseManager,
+    kitchen_name: str,
+    chef_email: str,
+    month_str: str = "",
+    date_from: str = "",
+    date_to: str = "",
+) -> Dict[str, Any]:
+    """One kitchen's "My Sales" page: the quick periods, one month as a calendar, and the chosen day or range."""
+    now = _india_now()
+    day = lambda n: (now - timedelta(days=n)).strftime("%Y-%m-%d")
+    today = day(0)
+    month_start = now.replace(day=1)
+    last_month_end = month_start - timedelta(days=1)
+
+    def valid(d: str) -> str:
+        try:
+            return datetime.strptime(d, "%Y-%m-%d").strftime("%Y-%m-%d")
+        except (TypeError, ValueError):
+            return ""
+
+    date_from = valid(date_from) or today
+    date_to = valid(date_to) or date_from
+    if date_to < date_from:
+        date_from, date_to = date_to, date_from
+    if not valid(f"{month_str}-01"):
+        month_str = today[:7]
+
+    rows = [
+        (_doc_date_str(o, today), o)
+        for o in _kitchen_share_orders(_clean_docs(dbm.collection("orders").find({})), kitchen_name, chef_email)
+    ]
+
+    def period(key: str, label: str, first: str, last: str) -> Dict[str, Any]:
+        return {"key": key, "label": label, "from": first, "to": last,
+                **_compute_period_earnings([o for d, o in rows if first <= d <= last])}
+
+    by_day: Dict[str, List[Dict[str, Any]]] = {}
+    for d, o in rows:
+        by_day.setdefault(d, []).append(o)
+    year, month = int(month_str[:4]), int(month_str[5:7])
+    first_weekday, days_in_month = cal_mod.monthrange(year, month)
+    days = []
+    for n in range(1, days_in_month + 1):
+        d = f"{month_str}-{n:02d}"
+        m = _compute_period_earnings(by_day.get(d, []))
+        days.append({"date": d, "day": n, "orders_count": m["orders_count"], "total_sales": m["total_sales"]})
+
+    chosen = sorted(((d, o) for d, o in rows if date_from <= d <= date_to), key=lambda x: str(x[1].get("created_at") or x[0]), reverse=True)
+    dishes: Dict[str, Dict[str, Any]] = {}
+    for _, o in chosen:
+        if not _order_counts_as_sale(o):
+            continue
+        for it in _parse_order_items(o):
+            e = dishes.setdefault(it["name"] or "Homemade Dish", {"dish_name": it["name"] or "Homemade Dish", "qty": 0, "revenue": 0})
+            e["qty"] += it["qty"]
+            e["revenue"] += it["revenue"] if it.get("revenue") is not None else it["qty"] * (it["price"] or 0)
+
+    return {
+        "today": today,
+        "periods": [
+            period("today", "Today", today, today),
+            period("yesterday", "Yesterday", day(1), day(1)),
+            period("day_before", "Day before yesterday", day(2), day(2)),
+            period("week", "Last 7 days", day(6), today),
+            period("month", "This month", f"{today[:7]}-01", today),
+            period("last_month", "Last month", last_month_end.strftime("%Y-%m-01"), last_month_end.strftime("%Y-%m-%d")),
+        ],
+        "month": month_str,
+        "month_label": datetime(year, month, 1).strftime("%B %Y"),
+        "month_summary": period("calendar", "", f"{month_str}-01", f"{month_str}-{days_in_month:02d}"),
+        "first_weekday": first_weekday,
+        "days": days,
+        "selected": {
+            **period("selected", "", date_from, date_to),
+            "dishes": sorted(dishes.values(), key=lambda x: (-x["revenue"], -x["qty"])),
+            "orders": [
+                {
+                    "id": o.get("id"),
+                    "date": d,
+                    "time": o.get("order_time") or "",
+                    "created_at": o.get("created_at") or "",
+                    "items": o.get("itemsSummary") or "",
+                    "customer": o.get("customerName") or "Resident",
+                    "status": o.get("status") or "",
+                    "total": int(o.get("total", 0) or 0),
+                    "counts": _order_counts_as_sale(o),
+                }
+                for d, o in chosen[:200]
+            ],
+            "orders_listed": min(len(chosen), 200),
+            "orders_all": len(chosen),
+        },
+    }
+
+
 def _compute_dish_sales_metrics(
     dishes: List[Dict[str, Any]],
     all_orders: List[Dict[str, Any]],
     waste_docs: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Compute actual item-level prepared, sold, remaining, waste, sales %, unsold %, and revenue."""
-    now_dt = datetime.now(timezone.utc)
+    now_dt = _india_now()
     today_str = now_dt.strftime("%Y-%m-%d")
     week_start_str = (now_dt - timedelta(days=6)).strftime("%Y-%m-%d")
 
@@ -850,7 +963,7 @@ def _compute_dish_sales_metrics(
 
 def _compute_chef_insights(dbm: DatabaseManager, kitchen_name: str = "") -> Dict[str, Any]:
     """Compute daily/weekly/monthly earnings, actual dish sales %, waste vs remaining stock, and demand."""
-    now_dt = datetime.now(timezone.utc)
+    now_dt = _india_now()
     today_str = now_dt.strftime("%Y-%m-%d")
     week_start_str = (now_dt - timedelta(days=6)).strftime("%Y-%m-%d")
     month_str = now_dt.strftime("%Y-%m")
@@ -958,7 +1071,7 @@ def _compute_chef_insights(dbm: DatabaseManager, kitchen_name: str = "") -> Dict
 
 def _compute_delivery_insights(dbm: DatabaseManager, partner_email: str = "") -> Dict[str, Any]:
     """Compute delivery partner order queues, transparent charges/commission, daily/weekly/monthly earnings, and ratings."""
-    now_dt = datetime.now(timezone.utc)
+    now_dt = _india_now()
     today_str = now_dt.strftime("%Y-%m-%d")
     week_start_str = (now_dt - timedelta(days=6)).strftime("%Y-%m-%d")
     month_str = now_dt.strftime("%Y-%m")
@@ -1066,7 +1179,7 @@ def _compute_delivery_calendar_report(
     partner_email: str = "",
 ) -> Dict[str, Any]:
     """Compute calendar-based completed deliveries & commission earnings report for Delivery Partners."""
-    now_dt = datetime.now(timezone.utc)
+    now_dt = _india_now()
     today_str = now_dt.strftime("%Y-%m-%d")
     if not month_str or not re.match(r"^\d{4}-\d{2}$", month_str):
         month_str = now_dt.strftime("%Y-%m")
@@ -1252,7 +1365,7 @@ def _compute_admin_insights(dbm: DatabaseManager) -> Dict[str, Any]:
     chef_subs = [_enrich_chef_subscription(s, dbm) for s in raw_chef_subs]
 
     now = datetime.now(timezone.utc)
-    today_key = now.strftime("%Y-%m-%d")
+    today_key = now.astimezone(INDIA_TZ).strftime("%Y-%m-%d")
     week_cutoff = now - timedelta(days=7)
     month_cutoff = now - timedelta(days=30)
 
@@ -1564,7 +1677,7 @@ def _compute_admin_insights(dbm: DatabaseManager) -> Dict[str, Any]:
         pay_mode_map[mode_key] = pay_mode_map.get(mode_key, 0) + 1
 
         odt = _parse_iso_dt(o.get("created_at") or o.get("updated_at")) or now
-        okey = odt.strftime("%Y-%m-%d")
+        okey = odt.astimezone(INDIA_TZ).strftime("%Y-%m-%d")
         tot = int(o.get("total", 0))
         day_b = day_order_buckets.setdefault(okey, {"count": 0, "revenue": 0, "commission": 0})
         day_b["count"] += 1
@@ -2012,7 +2125,7 @@ def _format_msg_date_time(dt_val: Optional[datetime] = None) -> tuple[str, str, 
     dt = dt_val or datetime.now(timezone.utc)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    local_dt = dt.astimezone()
+    local_dt = dt.astimezone(INDIA_TZ)
     return (
         dt.isoformat(),
         local_dt.strftime("%d %B %Y"),
@@ -3090,8 +3203,8 @@ def _prepare_checkout(dbm: DatabaseManager, user: Dict[str, Any], payload: Dict[
             "estimated_delivery_time": "",
             "estimated_arrival_msg": "",
             "estimated_delivery": "15-20 mins",
-            "order_date": placed_dt.strftime("%Y-%m-%d"),
-            "order_time": placed_dt.strftime("%I:%M %p"),
+            "order_date": placed_dt.astimezone(INDIA_TZ).strftime("%Y-%m-%d"),
+            "order_time": placed_dt.astimezone(INDIA_TZ).strftime("%I:%M %p"),
             "created_at": placed_dt.isoformat(),
         })
     return orders, "", 200
@@ -5369,6 +5482,20 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
             "availability_status": chef_doc.get("availability_status", "available") if chef_doc else "available",
             **insights,
         })
+
+    @app.get("/api/chef/sales")
+    @require_roles("chef")
+    def get_chef_sales() -> Any:
+        """The signed-in chef's own sales only: the kitchen comes from the session, never from the request."""
+        user = session["user"]
+        return jsonify(_compute_chef_sales(
+            dbm,
+            user.get("kitchen_name") or "",
+            user["email"],
+            (request.args.get("month") or "").strip(),
+            (request.args.get("from") or "").strip(),
+            (request.args.get("to") or "").strip(),
+        ))
 
     @app.get("/api/admin/insights")
     @require_roles("admin")

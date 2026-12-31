@@ -2180,6 +2180,7 @@
             </div>
             <div class="small text-uppercase fw-bold px-2 mb-2" style="color:#FFFFFF;opacity:0.88;letter-spacing:0.8px;">Chef Navigation</div>
             <button type="button" class="admin-side-btn chef-side-btn active" id="chefSideBtn-orders" onclick="activateChefTab('tab-chef-orders', this)"><i class="bi bi-clipboard2-check-fill"></i>Order Acceptance &amp; Mgmt</button>
+            <button type="button" class="admin-side-btn chef-side-btn" id="chefSideBtn-sales" onclick="activateChefTab('tab-chef-sales', this)"><i class="bi bi-calendar3"></i>My Sales</button>
             <button type="button" class="admin-side-btn chef-side-btn" id="chefSideBtn-menu" onclick="activateChefTab('tab-chef-menu', this)"><i class="bi bi-journal-text"></i>Menu &amp; Add Food</button>
             <button type="button" class="admin-side-btn chef-side-btn" id="chefSideBtn-waste" onclick="activateChefTab('tab-chef-waste', this)"><i class="bi bi-recycle"></i>Food Waste Prevention</button>
             <button type="button" class="admin-side-btn chef-side-btn" id="chefSideBtn-analytics" onclick="activateChefTab('tab-chef-analytics', this)"><i class="bi bi-graph-up-arrow"></i>Demand &amp; Sales</button>
@@ -2191,6 +2192,7 @@
         <!-- Home Chef Sub-Navigation Tabs: hidden (the Chef Navigation sidebar drives them through activateChefTab) -->
         <ul class="nav nav-pills gap-2 mb-4 d-none" id="chefSubTabs" aria-hidden="true">
           <li class="nav-item"><button class="nav-link active" id="tab-chef-orders" data-bs-toggle="pill" data-bs-target="#chef-orders-pane" type="button" onclick="syncChefSidebarActive('chefSideBtn-orders')"><i class="bi bi-clipboard2-check-fill me-1"></i>Order Acceptance &amp; Management</button></li>
+          <li class="nav-item"><button class="nav-link" id="tab-chef-sales" data-bs-toggle="pill" data-bs-target="#chef-sales-pane" type="button" onclick="syncChefSidebarActive('chefSideBtn-sales'); loadChefSales();"><i class="bi bi-calendar3 me-1"></i>My Sales</button></li>
           <li class="nav-item"><button class="nav-link" id="tab-chef-menu" data-bs-toggle="pill" data-bs-target="#chef-menu-pane" type="button" onclick="syncChefSidebarActive('chefSideBtn-menu')"><i class="bi bi-journal-text me-1"></i>Menu, Prices &amp; Daily Caps</button></li>
           <li class="nav-item"><button class="nav-link" id="tab-chef-waste" data-bs-toggle="pill" data-bs-target="#chef-waste-pane" type="button" onclick="syncChefSidebarActive('chefSideBtn-waste'); setTimeout(renderCharts, 60)"><i class="bi bi-recycle me-1"></i>Food Waste Prevention</button></li>
           <li class="nav-item"><button class="nav-link" id="tab-chef-analytics" data-bs-toggle="pill" data-bs-target="#chef-analytics-pane" type="button" onclick="syncChefSidebarActive('chefSideBtn-analytics'); setTimeout(renderCharts, 60)"><i class="bi bi-graph-up-arrow me-1"></i>Demand &amp; Sales Analytics</button></li>
@@ -2280,6 +2282,26 @@
           </div>
 
           <!-- CHEF TAB 2: MENU MANAGEMENT, FOOD PRICES & MAX DAILY QUANTITY -->
+          <!-- CHEF: MY SALES (quick periods, calendar, chosen day) -->
+          <div class="tab-pane fade" id="chef-sales-pane">
+            <h5 class="fw-bold mb-0">My Sales</h5>
+            <div class="small text-muted mb-3">Tap a card or a date to see its orders. Cancelled and rejected orders are not counted.</div>
+            <div class="row g-2 g-md-3 mb-4" id="chefSalesPeriods"></div>
+            <div class="row g-4">
+              <div class="col-lg-7"><div class="card-clean p-3 p-md-4 h-100">
+                <div class="d-flex justify-content-between align-items-center gap-2 mb-1">
+                  <button type="button" class="btn btn-sm btn-outline-burgundy" aria-label="Previous month" onclick="changeChefSalesMonth(-1)">&larr;<span class="d-none d-sm-inline"> Prev</span></button>
+                  <h5 class="fw-bold mb-0 text-center" id="chefSalesMonthLabel">Calendar</h5>
+                  <button type="button" class="btn btn-sm btn-outline-burgundy" aria-label="Next month" onclick="changeChefSalesMonth(1)"><span class="d-none d-sm-inline">Next </span>&rarr;</button>
+                </div>
+                <div class="small text-muted text-center mb-3" id="chefSalesMonthTotal"></div>
+                <div class="calendar-grid mb-2"><div class="cal-weekday-head">Mon</div><div class="cal-weekday-head">Tue</div><div class="cal-weekday-head">Wed</div><div class="cal-weekday-head">Thu</div><div class="cal-weekday-head">Fri</div><div class="cal-weekday-head">Sat</div><div class="cal-weekday-head">Sun</div></div>
+                <div class="calendar-grid" id="chefSalesGrid"></div>
+              </div></div>
+              <div class="col-lg-5"><div class="card-clean p-3 p-md-4 h-100" id="chefSalesDetails"><div class="small text-muted">Loading your sales...</div></div></div>
+            </div>
+          </div>
+
           <div class="tab-pane fade" id="chef-menu-pane">
             <div class="row g-4">
               <div class="col-lg-5">
@@ -3334,8 +3356,10 @@
       profile_pic: "/static/images/avatars/female_2.jpg"
     };
     let calendarReportState = { chef: null, delivery: null, admin: null };
-    let activeCalendarMonth = new Date().toISOString().slice(0, 7);
-    let activeCalendarDate = new Date().toISOString().slice(0, 10);
+    // Today's date in India, as the server counts days (toISOString() alone gives the UTC day).
+    function indiaToday() { return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10); }
+    let activeCalendarMonth = indiaToday().slice(0, 7);
+    let activeCalendarDate = indiaToday();
     let chefEarningsPeriod = "daily";
     let activeDeliverySubTab = "dashboard";
     let chefSubPlans = [];
@@ -3796,6 +3820,8 @@
       orders = [];
       reviews = [];
       chatMessages = [];
+      chefSalesReport = null;
+      chefSalesView = { month: "", from: "", to: "" };
       cart = [];
       // The cart is emptied on sign-out, so its badges must read 0 too (the nav badge kept the old count).
       ["navCartCount", "publicCartBadge"].forEach(id => { const el = document.getElementById(id); if (el) { el.textContent = "0"; el.classList.add("d-none"); } });
@@ -6867,9 +6893,9 @@
       }
     }
 
-    // Today's (UTC, as the server counts) orders that count as sales: cancelled/rejected ones never do.
+    // Today's (Indian day, as the server counts) orders that count as sales: cancelled/rejected ones never do.
     function chefTodaySalesOrders() {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = indiaToday();
       return orders.filter(o => !["Cancelled", "Rejected by Home Chef"].includes(o.status)
         && String(o.order_date || o.created_at || "").slice(0, 10) === today);
     }
@@ -7951,13 +7977,91 @@
     function adminToggleUser() {}
     function adminTogglePromo() {}
 
+    // ---------------------------------------------------------------- chef: My Sales
+    let chefSalesReport = null;
+    let chefSalesView = { month: "", from: "", to: "" };
+
+    function salesDateLabel(d, withYear) {
+      return new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { weekday: withYear ? "short" : undefined, day: "numeric", month: "short", year: withYear ? "numeric" : undefined });
+    }
+
+    function salesRangeLabel(from, to) {
+      return from === to ? salesDateLabel(from, true) : `${salesDateLabel(from)} to ${salesDateLabel(to)}`;
+    }
+
+    function selectChefSales(from, to, keepMonth) {
+      chefSalesView.from = from;
+      chefSalesView.to = to;
+      if (!keepMonth) chefSalesView.month = to.slice(0, 7);
+      // On a phone the details are below the calendar, so bring them into view.
+      loadChefSales().then(() => {
+        if (window.innerWidth < 992) document.getElementById("chefSalesDetails")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    }
+
+    function changeChefSalesMonth(delta) {
+      const [y, m] = (chefSalesView.month || indiaToday().slice(0, 7)).split("-").map(Number);
+      const dt = new Date(Date.UTC(y, m - 1 + delta, 1));
+      chefSalesView.month = dt.toISOString().slice(0, 7);
+      loadChefSales();
+    }
+
+    function renderChefSales() {
+      const r = chefSalesReport;
+      const cards = document.getElementById("chefSalesPeriods");
+      if (!r || !cards) return;
+      const rs = v => `₹${Number(v || 0).toLocaleString("en-IN")}`;
+      // Short amounts fit a calendar cell on a phone (₹1.3k, ₹1.2L); tapping the day shows the exact amount.
+      const short = v => v >= 100000 ? `₹${+(v / 100000).toFixed(1)}L` : v >= 1000 ? `₹${+(v / 1000).toFixed(1)}k` : `₹${v}`;
+      const n = (v, word) => `${v} ${word}${v === 1 ? "" : "s"}`;
+      const sel = r.selected;
+      cards.innerHTML = r.periods.map(p => {
+        const on = p.from === sel.from && p.to === sel.to;
+        return `<div class="col-6 col-md-4"><button type="button" class="cal-day-cell w-100 h-100 text-start p-3 ${on ? "selected" : ""}" aria-pressed="${on}" onclick="selectChefSales('${p.from}', '${p.to}')">
+          <span class="small fw-semibold">${p.label}</span>
+          <span class="fs-4 fw-bold">${rs(p.total_sales)}</span>
+          <span class="small text-muted">${n(p.orders_count, "order")} &bull; ${p.from === p.to ? salesDateLabel(p.from) : salesRangeLabel(p.from, p.to)}</span>
+        </button></div>`;
+      }).join("");
+
+      document.getElementById("chefSalesMonthLabel").textContent = r.month_label;
+      document.getElementById("chefSalesMonthTotal").textContent = `${rs(r.month_summary.total_sales)} from ${n(r.month_summary.orders_count, "order")}`;
+      document.getElementById("chefSalesGrid").innerHTML = "<div></div>".repeat(r.first_weekday) + r.days.map(d => {
+        const on = d.date >= sel.from && d.date <= sel.to;
+        const future = d.date > r.today;
+        return `<button type="button" class="cal-day-cell ${d.orders_count ? "has-sales" : ""} ${on ? "selected" : ""}" ${future ? 'disabled style="opacity:0.45;cursor:default;"' : ""} aria-label="${salesDateLabel(d.date)}: ${rs(d.total_sales)}, ${n(d.orders_count, "order")}" onclick="selectChefSales('${d.date}', '${d.date}', true)">
+          <span class="fw-bold small">${d.day}${d.date === r.today ? " &bull;" : ""}</span>
+          <span class="small cal-sales-amt fw-semibold ${d.orders_count ? "" : "text-muted"}">${d.orders_count ? short(d.total_sales) : "—"}</span>
+        </button>`;
+      }).join("");
+
+      const timeOf = o => o.created_at ? new Date(o.created_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }) : o.time;
+      document.getElementById("chefSalesDetails").innerHTML = `
+        <h5 class="fw-bold mb-3">${salesRangeLabel(sel.from, sel.to)}</h5>
+        <div class="card-cream p-3 mb-3">
+          <div class="d-flex justify-content-between"><span>Sales (${n(sel.orders_count, "order")})</span><strong>${rs(sel.total_sales)}</strong></div>
+          <div class="d-flex justify-content-between text-muted small"><span>Platform fee (${sel.commission_rate_pct}%)</span><span>-${rs(sel.platform_commission)}</span></div>
+          <div class="d-flex justify-content-between border-top mt-2 pt-2"><strong>You earn</strong><strong style="color:#1F4D3A;">${rs(sel.chef_net_earnings)}</strong></div>
+        </div>
+        ${sel.dishes.length ? `<div class="fw-bold small mb-2">Dishes sold</div>${sel.dishes.map(d => `<div class="d-flex justify-content-between gap-2 small py-1 border-bottom"><span class="gck-wrap">${d.dish_name} &times; ${d.qty}</span><strong>${rs(d.revenue)}</strong></div>`).join("")}` : ""}
+        <div class="fw-bold small mt-3 mb-2">Orders</div>
+        <div class="d-flex flex-column gap-2" style="max-height:340px;overflow-y:auto;">
+          ${sel.orders.map(o => `<div class="p-2 bg-light rounded border small">
+            <div class="d-flex justify-content-between gap-2"><strong>${o.id}</strong><strong class="${o.counts ? "" : "text-muted text-decoration-line-through"}">${rs(o.total)}</strong></div>
+            <div class="gck-wrap">${o.items}</div>
+            <div class="text-muted">${o.customer} &bull; ${sel.from === sel.to ? "" : `${salesDateLabel(o.date)}, `}${timeOf(o)} &bull; ${o.status}</div>
+          </div>`).join("") || `<div class="small text-muted">No orders ${sel.from === sel.to ? "on this day" : "in these days"}.</div>`}
+        </div>
+        ${sel.orders_all > sel.orders_listed ? `<div class="small text-muted mt-2">Showing the newest ${sel.orders_listed} of ${sel.orders_all} orders. The totals count all of them.</div>` : ""}`;
+    }
+
     function buildLocalCalendarReport(scope) {
-      const mStr = activeCalendarMonth || new Date().toISOString().slice(0, 7);
+      const mStr = activeCalendarMonth || indiaToday().slice(0, 7);
       const [yy, mm] = mStr.split("-").map(Number);
       const daysInMonth = new Date(yy, mm, 0).getDate();
       const firstJsDay = new Date(yy, mm - 1, 1).getDay();
       const firstWeekday = (firstJsDay + 6) % 7;
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = indiaToday();
       const byDate = {};
       orders.forEach(o => {
         const dstr = String(o.order_date || (o.created_at ? o.created_at.slice(0, 10) : todayStr));
@@ -8055,7 +8159,7 @@
     }
 
     function changeCalendarMonth(scope, delta) {
-      const [yy, mm] = (activeCalendarMonth || new Date().toISOString().slice(0, 7)).split("-").map(Number);
+      const [yy, mm] = (activeCalendarMonth || indiaToday().slice(0, 7)).split("-").map(Number);
       const dt = new Date(yy, mm - 1 + delta, 1);
       activeCalendarMonth = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
       activeCalendarDate = `${activeCalendarMonth}-01`;
