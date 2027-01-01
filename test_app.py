@@ -2350,6 +2350,16 @@ class SecurityHardeningTestCase(unittest.TestCase):
             msgs = self.client.get("/api/chat/messages").get_json()["messages"]
             self.assertEqual(any(m["message"] == "Less spicy please" for m in msgs), seen, email)
 
+    def test_chat_box_opens_on_the_person_who_wrote(self) -> None:
+        # A chef's box opened on the first customer of the list, and a customer's always on Priya's kitchen.
+        page = self._page()
+        self.assertIn("if (waiting.length && !typing && !waiting.some(t => t.key === openFloatingThreadKey())) showChatThreadOf(waiting[0].last);", page)
+        self.assertIn('id="floatingChatOther"', page)
+        self.assertIn('<option value="">Choose a kitchen</option>', page)
+        self.assertIn("prevChef ? prevChef : likelyChefEmail()", page)
+        self.assertIn("const unreadCount = unreadChats().reduce(", page)
+        self.assertIn("Choose which kitchen you want to message first.", self._sync_js())
+
     def test_order_chat_goes_to_the_kitchen_of_the_order(self) -> None:
         self._customer()
         oid = self._order(method="COD").get_json()["order"]["id"]  # dish 101 is Priya's

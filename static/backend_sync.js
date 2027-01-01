@@ -1362,7 +1362,7 @@
         if (idx >= 0) window.conversationsList[idx] = res.conversation;
         else window.conversationsList.unshift(res.conversation);
       }
-      showToast("Message sent!");
+      if (!floatingChatOpen) showToast("Message sent!");
     } catch (err) {
       dropLocal();
       const inp = document.getElementById(inputId);
@@ -1375,20 +1375,19 @@
     }
   }
 
-  // With the chat box closed, have it open on the conversation of the newest message.
-  function pointFloatingChatAt(m) {
-    const box = document.getElementById("gckFloatingChatBox");
-    if (!box || !box.classList.contains("d-none")) return;
-    const pick = (id, value) => {
-      const el = document.getElementById(id);
-      if (el && value && [...el.options].some((op) => op.value === value)) el.value = value;
-    };
-    pick("floatingChatChannelSelect", m.channel);
-    pick("floatingChatOrderSelect", "GENERAL");
-    renderFloatingChatMessages();
-    if (sessionRole === "customer") pick("floatingChatChefSelect", String(m.chef_email || "").toLowerCase());
-    pick("floatingChatCustomerSelect", String(m.customer_email || "").toLowerCase());
-    pick("floatingChatRecipientSelect", String(m.customer_email || "").toLowerCase());
+  // The chat panel on the chef / delivery page follows the newest message, unless a reply is being typed there.
+  function pointRolePanelAt(m) {
+    const [custId, inputId, channelId] = sessionRole === "chef"
+      ? ["chefChatCustomerSelect", "chefChatInput", "chefChatChannelSelect"]
+      : ["delChatCustomerSelect", "delChatInput", "delChatChannelSelect"];
+    const inp = document.getElementById(inputId);
+    const cust = String(m.customer_email || "").toLowerCase();
+    if (!inp || inp.value || inp === document.activeElement || !cust) return;
+    renderRoleChatPanels(); // a first-time writer is added to the list before being selected
+    const sel = document.getElementById(custId);
+    const ch = document.getElementById(channelId);
+    if (ch) ch.value = m.channel;
+    if (sel && [...sel.options].some((op) => op.value === cust)) sel.value = cust;
   }
 
   function isChatOnScreen() {
@@ -1412,8 +1411,9 @@
       if (incoming.length) {
         const last = incoming[incoming.length - 1];
         window.setFloatingChatDisplayCleared(false);
-        pointFloatingChatAt(last);
-        showToast(`New message from ${last.sender_name || "a resident"}`);
+        pointRolePanelAt(last);
+        // With the chat box open the message shows there; a toast would cover its Send button.
+        if (!floatingChatOpen) showToast(`New message from ${last.sender_name || "a resident"}`);
       }
       renderChatViews();
     } catch (_) {
@@ -1421,10 +1421,10 @@
       chatPollBusy = false;
     }
   }
-  // Every 5 s while a chat is on screen, otherwise every 15 s.
+  // Every 5 s while a chat is on screen, otherwise every 10 s.
   setInterval(() => {
     chatTick += 1;
-    if (chatTick % 3 === 0 || isChatOnScreen()) refreshChatLive();
+    if (chatTick % 2 === 0 || isChatOnScreen()) refreshChatLive();
   }, 5000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshChatLive(); });
 
@@ -1498,6 +1498,9 @@
     const targetRecipient = loggedInRole === "customer"
       ? (chefEmailVal || ordObj?.deliveryPartnerEmail || customerProfileData?.email || "")
       : (selectedCustEl?.value || document.getElementById("floatingChatRecipientSelect")?.value || ordObj?.customerEmail || "");
+    if (channel === "customer_chef" && loggedInRole === "customer" && !selectedChefEl?.value) {
+      return showToast("Choose which kitchen you want to message first.");
+    }
     if (channel === "customer_delivery" && loggedInRole === "customer" && !ordObj?.deliveryPartnerEmail) {
       return showToast("No delivery partner has accepted your order yet. You can message the Home Chef or Admin Support.");
     }

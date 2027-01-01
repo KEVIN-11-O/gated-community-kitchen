@@ -3284,7 +3284,7 @@
             <option value="customer_delivery">Delivery Partner</option>
             <option value="customer_support">Admin Support</option>
           </select>
-          <select id="floatingChatChefSelect" class="form-select form-select-sm" aria-label="Select Home Chef" onchange="document.getElementById('floatingChatOrderSelect').value='GENERAL'; onFloatingChatThreadChange()"></select>
+          <select id="floatingChatChefSelect" class="form-select form-select-sm" aria-label="Select Home Chef" onchange="this.dataset.picked=chatMe(); document.getElementById('floatingChatOrderSelect').value='GENERAL'; onFloatingChatThreadChange()"></select>
           <select id="floatingChatOrderSelect" class="form-select form-select-sm" aria-label="Order Thread" onchange="onFloatingChatThreadChange()"></select>
           <select id="floatingChatCustomerSelect" class="form-select form-select-sm d-none" aria-label="Customer Filter" onchange="onFloatingChatThreadChange()"></select>
           <select id="floatingChatRecipientSelect" class="form-select form-select-sm d-none" aria-label="Customer Thread" onchange="onFloatingChatThreadChange()"></select>
@@ -3294,6 +3294,7 @@
           <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none text-danger" style="font-size:0.72rem;" onclick="clearConversationHistory('history', document.getElementById('floatingChatChannelSelect')?.value, document.getElementById('floatingChatOrderSelect')?.value, document.getElementById('floatingChatCustomerSelect')?.value || document.getElementById('floatingChatRecipientSelect')?.value)">Clear History</button>
         </div>
       </div>
+      <div id="floatingChatOther" class="d-none d-flex flex-column gap-1 p-2 bg-white border-bottom" aria-live="polite"></div>
       <div id="floatingChatMessages" class="nc-wa-body"></div>
       <div class="nc-wa-composer">
         <input type="text" id="floatingChatInput" class="form-control form-control-sm rounded-pill bg-white" placeholder="Type a message..." onkeydown="if(event.key==='Enter'){event.preventDefault();sendFloatingChatMessage();}" />
@@ -3829,6 +3830,9 @@
       document.body.classList.remove("gck-has-cartbar");
       document.getElementById("gckCartToast")?.remove();
       floatingChatDisplayCleared = false;
+      floatingChatOpen = false;
+      const chatDraft = document.getElementById("floatingChatInput");
+      if (chatDraft) chatDraft.value = "";
       customerProfileData = { name: "Resident", email: "", phone: "", block: "", flat_no: "", saved_address: "", profile_picture: "/static/images/gck-logo.jpg", diet_preference: "", spice_preference: "", delivery_notes: "" };
       const passEl = document.getElementById("loginPassword");
       if (passEl) {
@@ -4057,12 +4061,108 @@
       renderAdminControlPanels();
     }
 
+    // ---------------------------------------------------------------- chat: conversations and unread messages
+    // A conversation is one channel plus the other person: a kitchen for customers, a customer for everyone else
+    // (an order for kitchen <-> delivery partner).
+    let chatSeenIds = { who: "", ids: new Set() };
+
+    function chatMe() { return `${loggedInRole}:${String(customerProfileData.email || "").toLowerCase()}`; }
+
+    function chatSeen() {
+      if (chatSeenIds.who !== chatMe()) {
+        let ids = [];
+        try { ids = JSON.parse(localStorage.getItem(`gckChatSeen:${chatMe()}`) || "[]"); } catch (_) {}
+        chatSeenIds = { who: chatMe(), ids: new Set(ids) };
+      }
+      return chatSeenIds.ids;
+    }
+
+    function markChatSeen(msgs) {
+      const seen = chatSeen();
+      const fresh = msgs.filter(m => m._id && m.sender_role !== loggedInRole && !seen.has(m._id));
+      if (!fresh.length) return false;
+      fresh.forEach(m => seen.add(m._id));
+      try { localStorage.setItem(`gckChatSeen:${chatMe()}`, JSON.stringify([...seen].slice(-1000))); } catch (_) {}
+      return true;
+    }
+
+    function chatPeerKey(m) {
+      if (m.channel === "delivery_chef") return String(m.order_id || "");
+      if (loggedInRole === "customer") return m.channel === "customer_chef" ? String(m.chef_email || "").toLowerCase() : "";
+      return String(m.customer_email || (m.sender_role === "customer" ? m.sender_email : m.recipient_email) || "").toLowerCase();
+    }
+
+    // Conversations with messages this person has not seen, newest first.
+    function unreadChats() {
+      const seen = chatSeen();
+      const map = new Map();
+      chatMessages.forEach(m => {
+        if (!m._id || m.sender_role === loggedInRole || seen.has(m._id)) return;
+        const key = `${m.channel}|${chatPeerKey(m)}`;
+        const t = map.get(key) || { key, count: 0 };
+        t.count += 1;
+        t.last = m;
+        map.set(key, t);
+      });
+      return [...map.values()].sort((a, b) => String(b.last.created_at).localeCompare(String(a.last.created_at)));
+    }
+
+    function openFloatingThreadKey() {
+      const val = id => document.getElementById(id)?.value || "";
+      const channel = val("floatingChatChannelSelect");
+      const peer = channel === "delivery_chef" ? val("floatingChatOrderSelect")
+        : loggedInRole === "customer" ? (channel === "customer_chef" ? val("floatingChatChefSelect") : "")
+        : val(channel === "customer_support" ? "floatingChatRecipientSelect" : "floatingChatCustomerSelect");
+      return `${channel}|${peer}`;
+    }
+
+    // Shows the conversation of one message in the chat box.
+    function showChatThreadOf(m) {
+      const pick = (id, value) => {
+        const el = document.getElementById(id);
+        if (el && value && [...el.options].some(op => op.value === value)) el.value = value;
+      };
+      const peer = chatPeerKey(m);
+      renderFloatingChatMessages(true);
+      pick("floatingChatChannelSelect", m.channel);
+      pick("floatingChatOrderSelect", m.channel === "delivery_chef" ? peer : "GENERAL");
+      renderFloatingChatMessages(true);
+      if (loggedInRole === "customer" && m.channel === "customer_chef") {
+        pick("floatingChatChefSelect", peer);
+        const chefSel = document.getElementById("floatingChatChefSelect");
+        if (chefSel) chefSel.dataset.picked = chatMe();
+      } else if (m.channel !== "delivery_chef") {
+        pick("floatingChatCustomerSelect", peer);
+        pick("floatingChatRecipientSelect", peer);
+      }
+      floatingChatDisplayCleared = false;
+      renderFloatingChatMessages();
+    }
+
+    function openUnreadChat(key) {
+      const t = unreadChats().find(x => x.key === key);
+      if (t) showChatThreadOf(t.last);
+    }
+
+    // The kitchen a customer most likely means: their newest running order, else their newest order or chat.
+    function likelyChefEmail() {
+      const done = ["Order Delivered", "Delivered", "Cancelled", "Rejected by Home Chef"];
+      const mine = orders.filter(o => o.chef_email).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+      const chats = chatMessages.filter(m => m.channel === "customer_chef" && m.chef_email);
+      return String((mine.find(o => !done.includes(o.status)) || chats[chats.length - 1] || mine[0] || {}).chef_email || "").toLowerCase();
+    }
+
     let floatingChatOpen = false;
     function toggleFloatingChat(forceState) {
       floatingChatOpen = typeof forceState === "boolean" ? forceState : !floatingChatOpen;
       const box = document.getElementById("gckFloatingChatBox");
       if (box) box.classList.toggle("d-none", !floatingChatOpen);
-      if (floatingChatOpen) renderFloatingChatMessages();
+      if (!floatingChatOpen) return;
+      // Open on a conversation with new messages, unless a message to somebody is already half typed.
+      const waiting = unreadChats();
+      const typing = (document.getElementById("floatingChatInput")?.value || "").trim();
+      if (waiting.length && !typing && !waiting.some(t => t.key === openFloatingThreadKey())) showChatThreadOf(waiting[0].last);
+      else renderFloatingChatMessages();
     }
 
     function onFloatingChatThreadChange() {
@@ -4072,7 +4172,12 @@
       renderFloatingChatMessages();
     }
 
-    function renderFloatingChatMessages() {
+    function renderFloatingChatMessages(choosing) {
+      const waitingChats = unreadChats();
+      const withNew = (label, key) => {
+        const t = waitingChats.find(x => x.key === key);
+        return t ? `${label} (${t.count} new)` : label;
+      };
       const ordSel = document.getElementById("floatingChatOrderSelect");
       const chSel = document.getElementById("floatingChatChannelSelect");
       const chefSel = document.getElementById("floatingChatChefSelect");
@@ -4102,10 +4207,13 @@
       if (chefSel) {
         const chefEntries = (Array.isArray(chefsList) ? chefsList : []).filter(c => c.email || c.kitchen_name || c.name);
         const prevChef = chefSel.value;
-        chefSel.innerHTML = chefEntries.length
-          ? chefEntries.map(c => `<option value="${(c.email || "").toLowerCase()}">${c.kitchen_name || c.name}</option>`).join("")
-          : `<option value="priya.chef@emeraldheights.in">Priya's Home Kitchen</option>`;
-        if (prevChef && chefEntries.some(c => (c.email || "").toLowerCase() === prevChef)) chefSel.value = prevChef;
+        // Never guess a kitchen the customer has nothing to do with: the message would go to the wrong chef.
+        const wantChef = chefSel.dataset.picked === chatMe() && prevChef ? prevChef : likelyChefEmail();
+        chefSel.innerHTML = `<option value="">Choose a kitchen</option>` + chefEntries.map(c => {
+          const em = (c.email || "").toLowerCase();
+          return `<option value="${em}">${withNew(c.kitchen_name || c.name, `customer_chef|${em}`)}</option>`;
+        }).join("");
+        chefSel.value = chefEntries.some(c => (c.email || "").toLowerCase() === wantChef) ? wantChef : "";
         chefSel.classList.toggle("d-none", !(loggedInRole === "customer" && channel === "customer_chef"));
       }
 
@@ -4116,7 +4224,7 @@
         ordSel.classList.toggle("d-none", channel === "customer_support");
         // An order belongs to one kitchen: show (and message) that kitchen.
         const ordChefEmail = String((orders.find(o => o.id === ordSel.value) || {}).chef_email || "").toLowerCase();
-        if (loggedInRole === "customer" && chefSel && ordChefEmail && [...chefSel.options].some(op => op.value === ordChefEmail)) chefSel.value = ordChefEmail;
+        if (loggedInRole === "customer" && chefSel && ordChefEmail && [...chefSel.options].some(op => op.value === ordChefEmail)) { chefSel.value = ordChefEmail; chefSel.dataset.picked = chatMe(); }
       }
 
       const DEFAULT_USER_AVATAR = "/static/images/avatars/female_1.jpg";
@@ -4157,11 +4265,11 @@
         const ce = (m.customer_email || (m.sender_role === "customer" ? m.sender_email : "") || "").toLowerCase();
         if (ce) custPairs.set(ce, m.customer_name || (m.sender_role === "customer" ? m.sender_name : "") || custPairs.get(ce) || ce);
       });
-      const custEntries = Array.from(custPairs.entries());
+      const custEntries = newestChatFirst(Array.from(custPairs.entries()));
       if (custSel) {
         const prevC = custSel.value;
         custSel.innerHTML = custEntries.length
-          ? custEntries.map(([em, nm]) => `<option value="${em}">${nm}</option>`).join("")
+          ? custEntries.map(([em, nm]) => `<option value="${em}">${withNew(nm, `${channel}|${em}`)}</option>`).join("")
           : `<option value="">No Customers</option>`;
         if (prevC && custEntries.some(([em]) => em === prevC)) custSel.value = prevC;
         custSel.classList.toggle("d-none", loggedInRole === "customer" || channel === "delivery_chef" || channel === "customer_support");
@@ -4171,7 +4279,7 @@
       const custEmails = Array.from(custEmailSet);
       if (recSel) {
         const prevR = recSel.value;
-        recSel.innerHTML = custEmails.map(em => `<option value="${em}">${custPairs.get(em) || em}</option>`).join("");
+        recSel.innerHTML = custEmails.map(em => `<option value="${em}">${withNew(custPairs.get(em) || em, `customer_support|${em}`)}</option>`).join("");
         if (prevR && custEmails.includes(prevR)) recSel.value = prevR;
         recSel.classList.toggle("d-none", !(loggedInRole === "admin" && channel === "customer_support"));
       }
@@ -4238,15 +4346,25 @@
       if (floatingChatDisplayCleared && msgBoxEl) {
         msgBoxEl.innerHTML = `<div class="small text-muted text-center my-auto py-4 bg-white rounded-4 p-3">Display cleared. Send a message or switch thread to reload history.</div>`;
       } else {
-        renderChatBubbles(orderId, channel, "floatingChatMessages", selectedCustEmail, selectedChefEmail);
+        const needsChef = loggedInRole === "customer" && channel === "customer_chef" && !selectedChefEmail;
+        const shown = needsChef ? [] : renderChatBubbles(orderId, channel, "floatingChatMessages", selectedCustEmail, selectedChefEmail);
+        if (needsChef && msgBoxEl) msgBoxEl.innerHTML = `<div class="small text-muted text-center my-auto py-4 bg-white rounded-4 p-3">Choose a kitchen above to start chatting.</div>`;
+        // Seen only when the box is really open in front of the person (not while the thread is still being chosen).
+        if (!choosing && floatingChatOpen && !document.hidden && markChatSeen(shown)) return renderFloatingChatMessages(); // once more, without the "new" counts
+      }
+      const chatInput = document.getElementById("floatingChatInput");
+      if (chatInput) chatInput.placeholder = headerNameEl && !(loggedInRole === "customer" && channel === "customer_chef" && !selectedChefEmail) ? `Message ${headerNameEl.textContent}...` : "Type a message...";
+
+      // Somebody else wrote: say who, right inside the open chat box.
+      const others = unreadChats().filter(t => t.key !== openFloatingThreadKey());
+      const othersEl = document.getElementById("floatingChatOther");
+      if (othersEl) {
+        othersEl.classList.toggle("d-none", !others.length);
+        othersEl.innerHTML = others.slice(0, 3).map(t => `<button type="button" class="btn btn-sm w-100 text-start text-truncate" style="background:#FDF1DC;color:#1B1F1A;" data-key="${t.key}" onclick="openUnreadChat(this.dataset.key)"><strong>${t.last.sender_name || "Resident"}</strong> (${t.count} new): ${t.last.message}</button>`).join("");
       }
 
       const badge = document.getElementById("gckChatUnreadBadge");
-      const unreadCount = chatMessages.filter(m =>
-        m.channel === channel &&
-        (!selectedCustEmail || channel === "delivery_chef" || (m.customer_email || m.sender_email || "").toLowerCase() === selectedCustEmail) &&
-        (!selectedChefEmail || channel !== "customer_chef" || !m.chef_email || (m.chef_email || "").toLowerCase() === selectedChefEmail)
-      ).length;
+      const unreadCount = unreadChats().reduce((n, t) => n + t.count, 0);
       if (badge) {
         badge.textContent = String(unreadCount);
         badge.classList.toggle("d-none", unreadCount === 0);
@@ -5869,7 +5987,7 @@
 
     function renderChatBubbles(orderId, channel, targetElId, recipientEmailFilter, chefEmailFilter) {
       const box = document.getElementById(targetElId);
-      if (!box) return;
+      if (!box) return [];
       box.innerHTML = "";
       const targetEmail = (recipientEmailFilter || (loggedInRole === "customer" ? customerProfileData.email : "") || "").trim().toLowerCase();
       const targetChefEmail = (chefEmailFilter || (loggedInRole === "chef" ? customerProfileData.email : "") || "").trim().toLowerCase();
@@ -5896,7 +6014,7 @@
       });
       if (!msgs.length) {
         box.innerHTML = `<div class="small text-muted text-center my-auto py-4 bg-white rounded-4 p-3">No previous messages for this private conversation. Start chatting below!</div>`;
-        return;
+        return msgs;
       }
       let lastDay = "";
       box.innerHTML = msgs.map(m => {
@@ -5929,6 +6047,14 @@
         </div>`;
       }).join("");
       box.scrollTop = box.scrollHeight;
+      return msgs;
+    }
+
+    // Customers with the newest message come first, so a chef's list starts with whoever wrote last.
+    function newestChatFirst(entries) {
+      const last = {};
+      chatMessages.forEach(m => { if (m.customer_email) last[m.customer_email.toLowerCase()] = String(m.created_at || ""); });
+      return entries.sort((a, b) => (last[b[0]] || "").localeCompare(last[a[0]] || ""));
     }
 
     function sendCustomerChat(orderId, channel, inputId) {
@@ -7145,7 +7271,7 @@
         const ce = (m.customer_email || (m.sender_role === "customer" ? m.sender_email : "") || "").toLowerCase();
         if (ce) custPairs.set(ce, m.customer_name || (m.sender_role === "customer" ? m.sender_name : "") || custPairs.get(ce) || ce);
       });
-      const custEntries = Array.from(custPairs.entries());
+      const custEntries = newestChatFirst(Array.from(custPairs.entries()));
       const resolvePeer = (emKey) => {
         const em = String(emKey || "").trim().toLowerCase();
         if (em && window.chatCustomerPeers && window.chatCustomerPeers[em]) {
@@ -7212,7 +7338,7 @@
       delAssignedOrders.filter(o => o.deliveryPartnerEmail).forEach(o => {
         if (o.customerEmail) delAssignedCustPairs.set(String(o.customerEmail).toLowerCase(), o.customerName || o.customerEmail);
       });
-      const delCustEntries = Array.from(delAssignedCustPairs.entries());
+      const delCustEntries = newestChatFirst(Array.from(delAssignedCustPairs.entries()));
       const delCustSel = document.getElementById("delChatCustomerSelect");
       if (delCustSel) {
         const prevDC = delCustSel.value;
