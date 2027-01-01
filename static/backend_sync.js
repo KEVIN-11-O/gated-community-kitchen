@@ -602,6 +602,8 @@
     if (sessionRole !== "chef") return;
     const ask = ++chefSalesAsk;
     const q = new URLSearchParams(chefSalesView).toString();
+    const pane = document.getElementById("chef-sales-pane");
+    if (!quiet) pane?.classList.add("cs-loading");
     try {
       const res = await apiJson(`/api/chef/sales?${q}`, { method: "GET" });
       if (ask !== chefSalesAsk || sessionRole !== "chef") return;
@@ -609,6 +611,8 @@
       renderChefSales();
     } catch (err) {
       if (!quiet) showToast(err.message || "Could not load your sales");
+    } finally {
+      if (ask === chefSalesAsk) pane?.classList.remove("cs-loading");
     }
   };
   setInterval(() => {

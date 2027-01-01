@@ -829,6 +829,7 @@ def _compute_chef_sales(
     month_str: str = "",
     date_from: str = "",
     date_to: str = "",
+    order_limit: int = 200,
 ) -> Dict[str, Any]:
     """One kitchen's "My Sales" page: the quick periods, one month as a calendar, and the chosen day or range."""
     now = _india_now()
@@ -855,9 +856,70 @@ def _compute_chef_sales(
         for o in _kitchen_share_orders(_clean_docs(dbm.collection("orders").find({})), kitchen_name, chef_email)
     ]
 
+    def figures(orders: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Sales of some orders, with what is really delivered kept apart from what is still on its way."""
+        out = _compute_period_earnings(orders)
+        done = _compute_period_earnings([o for o in orders if o.get("status") in DELIVERED_STATUSES])
+        out["delivered"] = {"orders_count": done["orders_count"], "total_sales": done["total_sales"], "chef_net_earnings": done["chef_net_earnings"]}
+        out["in_progress"] = {
+            "orders_count": out["orders_count"] - done["orders_count"],
+            "total_sales": out["total_sales"] - done["total_sales"],
+            "chef_net_earnings": out["chef_net_earnings"] - done["chef_net_earnings"],
+        }
+        out["not_counted"] = len(orders) - out["orders_count"]
+        out["average_order"] = round(out["total_sales"] / out["orders_count"]) if out["orders_count"] else 0
+        return out
+
     def period(key: str, label: str, first: str, last: str) -> Dict[str, Any]:
         return {"key": key, "label": label, "from": first, "to": last,
-                **_compute_period_earnings([o for d, o in rows if first <= d <= last])}
+                **figures([o for d, o in rows if first <= d <= last])}
+
+    def placed_at(o: Dict[str, Any]) -> Optional[datetime]:
+        dt = _parse_iso_dt(o.get("created_at"))
+        return dt.astimezone(INDIA_TZ) if dt else None
+
+    def compare() -> Dict[str, Any]:
+        """The same stretch of time just before. A period that runs up to now is compared up to the same time of
+        day, so a morning is never measured against a whole day."""
+        first, last = datetime.strptime(date_from, "%Y-%m-%d"), datetime.strptime(date_to, "%Y-%m-%d")
+        month_end = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        if first.day == 1 and first < last and last <= month_end and (last == month_end or date_to == today):
+            prev_end = first - timedelta(days=1)
+            p_first = prev_end.replace(day=1)
+            p_last = prev_end if last == month_end else min(prev_end, p_first + (last - first))
+            label = "the month before" if last == month_end else "the same days last month"
+        else:
+            length = (last - first).days + 1
+            p_first, p_last = first - timedelta(days=length), first - timedelta(days=1)
+            label = "the day before" if length == 1 else f"the {length} days before"
+        a, b = p_first.strftime("%Y-%m-%d"), p_last.strftime("%Y-%m-%d")
+        orders = []
+        for d, o in rows:
+            if not a <= d <= b:
+                continue
+            at = placed_at(o)
+            if date_to == today and d == b and at and at.time() > now.time():
+                continue
+            orders.append(o)
+        if date_from == date_to == today:
+            label = "yesterday by this time"
+        m = _compute_period_earnings(orders)
+        return {"label": label, "from": a, "to": b, "chef_net_earnings": m["chef_net_earnings"], "orders_count": m["orders_count"]}
+
+    def trend() -> List[Dict[str, Any]]:
+        """Bars for the chart: each day of the range, or the 7 days that show one chosen day in context."""
+        last = datetime.strptime(date_to, "%Y-%m-%d")
+        length = (last - datetime.strptime(date_from, "%Y-%m-%d")).days + 1
+        if length == 1:
+            last = min(last + timedelta(days=3), datetime.strptime(max(today, date_to), "%Y-%m-%d"))
+            length = 7
+        out = []
+        for n in range(min(length, 31) - 1, -1, -1):
+            d = (last - timedelta(days=n)).strftime("%Y-%m-%d")
+            f = figures(by_day.get(d, []))
+            out.append({"date": d, "earned": f["delivered"]["chef_net_earnings"], "in_progress": f["in_progress"]["chef_net_earnings"],
+                        "orders_count": f["orders_count"], "selected": date_from <= d <= date_to})
+        return out
 
     by_day: Dict[str, List[Dict[str, Any]]] = {}
     for d, o in rows:
@@ -868,7 +930,7 @@ def _compute_chef_sales(
     for n in range(1, days_in_month + 1):
         d = f"{month_str}-{n:02d}"
         m = _compute_period_earnings(by_day.get(d, []))
-        days.append({"date": d, "day": n, "orders_count": m["orders_count"], "total_sales": m["total_sales"]})
+        days.append({"date": d, "day": n, "orders_count": m["orders_count"], "total_sales": m["total_sales"], "chef_net_earnings": m["chef_net_earnings"]})
 
     chosen = sorted(((d, o) for d, o in rows if date_from <= d <= date_to), key=lambda x: str(x[1].get("created_at") or x[0]), reverse=True)
     dishes: Dict[str, Dict[str, Any]] = {}
@@ -879,6 +941,13 @@ def _compute_chef_sales(
             e = dishes.setdefault(it["name"] or "Homemade Dish", {"dish_name": it["name"] or "Homemade Dish", "qty": 0, "revenue": 0})
             e["qty"] += it["qty"]
             e["revenue"] += it["revenue"] if it.get("revenue") is not None else it["qty"] * (it["price"] or 0)
+    hours: Dict[int, int] = {}
+    for _, o in chosen:
+        at = placed_at(o)
+        if at and _order_counts_as_sale(o):
+            hours[at.hour] = hours.get(at.hour, 0) + 1
+    # With fewer than 5 orders a "busiest time" would only be chance.
+    busiest = max(hours, key=lambda h: (hours[h], -h)) if sum(hours.values()) >= 5 else None
 
     return {
         "today": today,
@@ -897,6 +966,9 @@ def _compute_chef_sales(
         "days": days,
         "selected": {
             **period("selected", "", date_from, date_to),
+            "previous": compare(),
+            "trend": trend(),
+            "busiest_hour": busiest,
             "dishes": sorted(dishes.values(), key=lambda x: (-x["revenue"], -x["qty"])),
             "orders": [
                 {
@@ -908,11 +980,13 @@ def _compute_chef_sales(
                     "customer": o.get("customerName") or "Resident",
                     "status": o.get("status") or "",
                     "total": int(o.get("total", 0) or 0),
+                    "earning": _compute_period_earnings([o])["chef_net_earnings"],
                     "counts": _order_counts_as_sale(o),
+                    "delivered": o.get("status") in DELIVERED_STATUSES,
                 }
-                for d, o in chosen[:200]
+                for d, o in (chosen[:order_limit] if order_limit else chosen)
             ],
-            "orders_listed": min(len(chosen), 200),
+            "orders_listed": min(len(chosen), order_limit or len(chosen)),
             "orders_all": len(chosen),
         },
     }
@@ -5599,6 +5673,33 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
             (request.args.get("from") or "").strip(),
             (request.args.get("to") or "").strip(),
         ))
+
+    @app.get("/api/chef/sales.csv")
+    @require_roles("chef")
+    def download_chef_sales() -> Any:
+        """The chosen period as a spreadsheet file, every order included."""
+        user = session["user"]
+        sel = _compute_chef_sales(
+            dbm, user.get("kitchen_name") or "", user["email"], "",
+            (request.args.get("from") or "").strip(), (request.args.get("to") or "").strip(), order_limit=0,
+        )["selected"]
+
+        def cell(val: Any) -> Any:  # text starting like a formula must stay text in Excel
+            return f"'{val}" if isinstance(val, str) and val[:1] in ("=", "+", "-", "@", "\t", "\r") else val
+
+        buf = io.StringIO()
+        out = csv.writer(buf)
+        out.writerow(["Date", "Time", "Order", "Customer", "Items", "Status", "Sale (Rs)", "Platform fee (Rs)", "You earn (Rs)"])
+        for o in sel["orders"]:
+            at = _parse_iso_dt(o["created_at"])
+            clock = at.astimezone(INDIA_TZ).strftime("%I:%M %p") if at else o["time"]
+            sale, earn = (o["total"], o["earning"]) if o["counts"] else (0, 0)
+            out.writerow([cell(v) for v in (o["date"], clock, o["id"], o["customer"], o["items"], o["status"], sale, sale - earn, earn)])
+        out.writerow([])
+        out.writerow(["Total", "", "", "", "", "", sel["total_sales"], sel["platform_commission"], sel["chef_net_earnings"]])
+        name = sel["from"] if sel["from"] == sel["to"] else f"{sel['from']}_to_{sel['to']}"
+        return Response("\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f"attachment; filename=my-sales_{name}.csv"})
 
     @app.get("/api/admin/insights")
     @require_roles("admin")

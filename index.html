@@ -1251,6 +1251,46 @@
 
     .chef-avatar-ring { width: 92px; height: 92px; border-radius: 50%; border: 3px solid #1F4D3A; object-fit: cover; background: #FFFFFF; box-shadow: 0 10px 30px rgba(27, 31, 26, 0.08); }
 
+    /* Chef: My Sales */
+    .cs-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.5rem; }
+    .cs-tab { border: 1px solid #ECE8DE; background: #FFFFFF; border-radius: 14px; padding: 0.6rem 0.8rem; text-align: left; color: #1B1F1A; transition: border-color 0.15s ease, background 0.15s ease; }
+    .cs-tab small { display: block; color: #4A5048; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cs-tab b { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+    .cs-tab:hover { border-color: #1F4D3A; }
+    .cs-tab.on { background: #1F4D3A; border-color: #1F4D3A; color: #FFFFFF; }
+    .cs-tab.on small { color: #E7F0EA; }
+    .cs-tab:focus-visible, .cs-bar:focus-visible, .cs-cal button:focus-visible { outline: 3px solid #F4B860; outline-offset: 2px; }
+    .cs-earn { font-family: "Bricolage Grotesque", sans-serif; font-size: clamp(2.4rem, 5vw, 3.4rem); font-weight: 800; line-height: 1.05; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+    .cs-up { color: #1F7A4D; font-weight: 700; } .cs-down { color: #B3441A; font-weight: 700; }
+    .cs-split { display: flex; height: 10px; border-radius: 99px; overflow: hidden; background: #ECE8DE; gap: 2px; }
+    .cs-split span { min-width: 0; }
+    .cs-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 0.4rem; }
+    .cs-solid { background: #1F4D3A; } .cs-soft { background: #F4B860; }
+    .cs-chart { display: flex; align-items: flex-end; gap: clamp(2px, 1vw, 10px); height: 210px; padding-top: 24px; }
+    .cs-bar { flex: 1 1 0; min-width: 0; height: 100%; border: 0; background: none; padding: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: stretch; border-radius: 8px; color: #4A5048; }
+    .cs-bar .v { font-size: 0.72rem; font-weight: 700; color: #1B1F1A; text-align: center; white-space: nowrap; margin-bottom: 4px; }
+    .cs-bar .col { display: flex; flex-direction: column; justify-content: flex-end; max-width: 46px; width: 100%; margin: 0 auto; border-radius: 7px 7px 3px 3px; overflow: hidden; opacity: 0.38; transition: opacity 0.15s ease; }
+    .cs-bar.on .col, .cs-bar:hover .col { opacity: 1; }
+    .cs-bar .d { font-size: 0.72rem; text-align: center; margin-top: 6px; white-space: nowrap; display: flex; justify-content: center; }
+    .cs-bar.on .d { color: #1F4D3A; font-weight: 800; }
+    .cs-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; }
+    .cs-kpis > div { background: #FFFFFF; border: 1px solid #ECE8DE; border-radius: 16px; padding: 0.85rem 1rem; }
+    .cs-kpis b { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; line-height: 1.25; }
+    .cs-cal button { min-height: 58px; }
+    #chefSalesNextMonth:disabled { opacity: 0.3; border-color: #ECE8DE; }
+    .cs-dish { height: 6px; border-radius: 99px; background: #ECE8DE; overflow: hidden; } .cs-dish i { display: block; height: 100%; background: #1F4D3A; border-radius: 99px; }
+    .cs-order { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.15rem 1rem; padding: 0.85rem 0; border-top: 1px solid #ECE8DE; }
+    @media (min-width: 768px) {
+      .cs-order { grid-template-columns: minmax(0, 1fr) 190px 90px; align-items: center; }
+      .cs-order > :nth-child(2) { order: 3; }
+    }
+    .cs-chip { font-size: 0.72rem; font-weight: 700; padding: 0.15rem 0.55rem; border-radius: 99px; white-space: nowrap; }
+    .cs-loading { opacity: 0.55; transition: opacity 0.2s ease 0.25s; }
+    @media (max-width: 767px) {
+      .cs-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; } .cs-tab { padding: 0.5rem 0.6rem; } .cs-tab small { font-size: 0.72rem; }
+      .cs-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; } .cs-chart { height: 180px; }
+    }
+
     .calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.45rem; }
     .cal-weekday-head { text-align: center; font-size: 0.74rem; font-weight: 700; color: #4A5048; padding: 0.25rem 0; text-transform: uppercase; }
     .cal-day-cell { border: 1px solid #ECE8DE; border-radius: 14px; background: #FFFFFF; color: #1B1F1A; padding: 0.45rem 0.5rem; min-height: 76px; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; transition: all 0.18s ease; }
@@ -2282,24 +2322,34 @@
           </div>
 
           <!-- CHEF TAB 2: MENU MANAGEMENT, FOOD PRICES & MAX DAILY QUANTITY -->
-          <!-- CHEF: MY SALES (quick periods, calendar, chosen day) -->
+          <!-- CHEF: MY SALES (periods, earnings, chart, calendar, dishes, orders) -->
           <div class="tab-pane fade" id="chef-sales-pane">
-            <h5 class="fw-bold mb-0">My Sales</h5>
-            <div class="small text-muted mb-3">Tap a card or a date to see its orders. Cancelled and rejected orders are not counted.</div>
-            <div class="row g-2 g-md-3 mb-4" id="chefSalesPeriods"></div>
-            <div class="row g-4">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+              <h4 class="fw-bold mb-0">My Sales</h4>
+              <a class="btn btn-sm btn-outline-burgundy px-3" id="chefSalesDownload" href="/api/chef/sales.csv" download><i class="bi bi-download me-1"></i>Download report</a>
+            </div>
+            <div class="cs-tabs mb-3" id="chefSalesPeriods" role="group" aria-label="Choose a period"></div>
+            <div class="card-clean p-3 p-md-4 mb-3">
+              <div class="row g-4 align-items-stretch">
+                <div class="col-lg-5" id="chefSalesDetails" aria-live="polite"><div class="small text-muted">Loading your sales...</div></div>
+                <div class="col-lg-7 d-flex flex-column justify-content-end" id="chefSalesChart"></div>
+              </div>
+            </div>
+            <div class="cs-kpis mb-3" id="chefSalesKpis"></div>
+            <div class="row g-3 mb-3">
               <div class="col-lg-7"><div class="card-clean p-3 p-md-4 h-100">
                 <div class="d-flex justify-content-between align-items-center gap-2 mb-1">
-                  <button type="button" class="btn btn-sm btn-outline-burgundy" aria-label="Previous month" onclick="changeChefSalesMonth(-1)">&larr;<span class="d-none d-sm-inline"> Prev</span></button>
+                  <button type="button" class="btn btn-sm btn-outline-burgundy" aria-label="Previous month" onclick="changeChefSalesMonth(-1)">&larr;</button>
                   <h5 class="fw-bold mb-0 text-center" id="chefSalesMonthLabel">Calendar</h5>
-                  <button type="button" class="btn btn-sm btn-outline-burgundy" aria-label="Next month" onclick="changeChefSalesMonth(1)"><span class="d-none d-sm-inline">Next </span>&rarr;</button>
+                  <button type="button" class="btn btn-sm btn-outline-burgundy" id="chefSalesNextMonth" aria-label="Next month" onclick="changeChefSalesMonth(1)">&rarr;</button>
                 </div>
                 <div class="small text-muted text-center mb-3" id="chefSalesMonthTotal"></div>
                 <div class="calendar-grid mb-2"><div class="cal-weekday-head">Mon</div><div class="cal-weekday-head">Tue</div><div class="cal-weekday-head">Wed</div><div class="cal-weekday-head">Thu</div><div class="cal-weekday-head">Fri</div><div class="cal-weekday-head">Sat</div><div class="cal-weekday-head">Sun</div></div>
-                <div class="calendar-grid" id="chefSalesGrid"></div>
+                <div class="calendar-grid cs-cal" id="chefSalesGrid"></div>
               </div></div>
-              <div class="col-lg-5"><div class="card-clean p-3 p-md-4 h-100" id="chefSalesDetails"><div class="small text-muted">Loading your sales...</div></div></div>
+              <div class="col-lg-5"><div class="card-clean p-3 p-md-4 h-100" id="chefSalesDishes"></div></div>
             </div>
+            <div class="card-clean p-3 p-md-4" id="chefSalesOrders"></div>
           </div>
 
           <div class="tab-pane fade" id="chef-menu-pane">
@@ -8109,6 +8159,7 @@
     // ---------------------------------------------------------------- chef: My Sales
     let chefSalesReport = null;
     let chefSalesView = { month: "", from: "", to: "" };
+    let chefSalesAllOrders = false;
 
     function salesDateLabel(d, withYear) {
       return new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { weekday: withYear ? "short" : undefined, day: "numeric", month: "short", year: withYear ? "numeric" : undefined });
@@ -8118,13 +8169,15 @@
       return from === to ? salesDateLabel(from, true) : `${salesDateLabel(from)} to ${salesDateLabel(to)}`;
     }
 
-    function selectChefSales(from, to, keepMonth) {
+    function selectChefSales(from, to, fromCalendar) {
       chefSalesView.from = from;
       chefSalesView.to = to;
-      if (!keepMonth) chefSalesView.month = to.slice(0, 7);
-      // On a phone the details are below the calendar, so bring them into view.
+      chefSalesView.month = to.slice(0, 7);
+      chefSalesAllOrders = false;
+      // The calendar is below the figures: bring them back into view after choosing a day there.
       loadChefSales().then(() => {
-        if (window.innerWidth < 992) document.getElementById("chefSalesDetails")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        const top = document.getElementById("chefSalesDetails");
+        if (fromCalendar && top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
       });
     }
 
@@ -8137,51 +8190,114 @@
 
     function renderChefSales() {
       const r = chefSalesReport;
-      const cards = document.getElementById("chefSalesPeriods");
-      if (!r || !cards) return;
+      const tabs = document.getElementById("chefSalesPeriods");
+      if (!r || !tabs) return;
+      const put = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
       const rs = v => `₹${Number(v || 0).toLocaleString("en-IN")}`;
-      // Short amounts fit a calendar cell on a phone (₹1.3k, ₹1.2L); tapping the day shows the exact amount.
+      // Short amounts fit a calendar cell or a bar on a phone (₹1.3k, ₹1.2L); the exact amount is one tap away.
       const short = v => v >= 100000 ? `₹${+(v / 100000).toFixed(1)}L` : v >= 1000 ? `₹${+(v / 1000).toFixed(1)}k` : `₹${v}`;
       const n = (v, word) => `${v} ${word}${v === 1 ? "" : "s"}`;
       const sel = r.selected;
-      cards.innerHTML = r.periods.map(p => {
-        const on = p.from === sel.from && p.to === sel.to;
-        return `<div class="col-6 col-md-4"><button type="button" class="cal-day-cell w-100 h-100 text-start p-3 ${on ? "selected" : ""}" aria-pressed="${on}" onclick="selectChefSales('${p.from}', '${p.to}')">
-          <span class="small fw-semibold">${p.label}</span>
-          <span class="fs-4 fw-bold">${rs(p.total_sales)}</span>
-          <span class="small text-muted">${n(p.orders_count, "order")} &bull; ${p.from === p.to ? salesDateLabel(p.from) : salesRangeLabel(p.from, p.to)}</span>
-        </button></div>`;
-      }).join("");
+      const names = { day_before: "Day before" };
+      const tab = r.periods.find(p => p.from === sel.from && p.to === sel.to);
+      const title = tab ? tab.label : salesRangeLabel(sel.from, sel.to);
 
+      tabs.innerHTML = r.periods.map(p => {
+        const on = p === tab;
+        return `<button type="button" class="cs-tab ${on ? "on" : ""}" aria-pressed="${on}" title="${p.label}: ${salesRangeLabel(p.from, p.to)}" onclick="selectChefSales('${p.from}', '${p.to}')"><small>${names[p.key] || p.label}</small><b>${rs(p.chef_net_earnings)}</b></button>`;
+      }).join("");
+      const dl = document.getElementById("chefSalesDownload");
+      if (dl) { dl.href = `/api/chef/sales.csv?from=${sel.from}&to=${sel.to}`; dl.classList.toggle("disabled", !sel.orders_all); }
+
+      // ---- what the chef earns
+      const prev = sel.previous;
+      const diff = sel.chef_net_earnings - prev.chef_net_earnings;
+      const pct = prev.chef_net_earnings ? Math.round(Math.abs(diff) / prev.chef_net_earnings * 100) : 0;
+      const change = !prev.chef_net_earnings
+        ? (sel.chef_net_earnings ? `<span class="text-muted">${prev.label[0].toUpperCase()}${prev.label.slice(1)}: ₹0</span>` : "")
+        : diff === 0 ? `<span class="text-muted">Same as ${prev.label}</span>`
+        : `<span class="${diff > 0 ? "cs-up" : "cs-down"}">${diff > 0 ? "&#9650;" : "&#9660;"} ${rs(Math.abs(diff))}${pct <= 999 ? ` (${pct}%)` : ""}</span> <span class="text-muted">${diff > 0 ? "more" : "less"} than ${prev.label}</span>`;
+      const done = sel.delivered, going = sel.in_progress;
+      const share = sel.chef_net_earnings ? done.chef_net_earnings / sel.chef_net_earnings * 100 : 0;
+      put("chefSalesDetails", `
+        <div class="fw-semibold" style="color:#4A5048;">${title}${tab && sel.from === sel.to ? `, ${salesDateLabel(sel.from)}` : ""}</div>
+        <div class="small text-muted mt-2">You earn</div>
+        <div class="cs-earn">${rs(sel.chef_net_earnings)}</div>
+        <div class="small mt-1 mb-3">${change}</div>
+        ${sel.orders_count ? `
+          <div class="cs-split mb-2" role="img" aria-label="${rs(done.chef_net_earnings)} delivered, ${rs(going.chef_net_earnings)} still in progress">${share > 0 ? `<span class="cs-solid" style="width:${share}%"></span>` : ""}${share < 100 ? `<span class="cs-soft" style="width:${100 - share}%"></span>` : ""}</div>
+          <div class="d-flex justify-content-between small"><span><i class="cs-dot cs-solid"></i>Delivered (${done.orders_count})</span><strong>${rs(done.chef_net_earnings)}</strong></div>
+          <div class="d-flex justify-content-between small mb-3"><span><i class="cs-dot cs-soft"></i>In progress (${going.orders_count})</span><strong>${rs(going.chef_net_earnings)}</strong></div>
+          <div class="small text-muted border-top pt-2">${rs(sel.total_sales)} food sales, minus ${rs(sel.platform_commission)} platform fee (${sel.commission_rate_pct}%)</div>`
+        : `<div class="small text-muted">${sel.to >= r.today ? "No sales yet. New orders show up here by themselves." : "No sales in this period."}</div>`}`);
+
+      // ---- chart
+      const max = Math.max(1, ...sel.trend.map(t => t.earned + t.in_progress));
+      const many = sel.trend.length > 10;
+      put("chefSalesChart", `
+        <div class="d-flex flex-wrap justify-content-between gap-2 small mb-3"><strong>Earnings per day</strong>${many ? `<span class="text-muted">${salesDateLabel(sel.trend[0].date)} to ${salesDateLabel(sel.trend[sel.trend.length - 1].date)}</span>` : ""}</div>
+        <div class="cs-chart" role="group" aria-label="Earnings per day">${sel.trend.map((t, i) => {
+          const sum = t.earned + t.in_progress;
+          const d = new Date(`${t.date}T00:00:00`);
+          const label = many ? (i % Math.ceil(sel.trend.length / 8) === 0 ? d.getDate() : "&nbsp;") : t.date === r.today ? "Today" : window.innerWidth < 576 ? d.toLocaleDateString("en-IN", { weekday: "short" }) : `${d.toLocaleDateString("en-IN", { weekday: "short" })} ${d.getDate()}`;
+          const h = sum ? Math.max(4, Math.round(sum / max * 100)) : 0;
+          return `<button type="button" class="cs-bar ${t.selected ? "on" : ""}" title="${salesDateLabel(t.date)}: ${rs(sum)}, ${n(t.orders_count, "order")}" aria-label="${salesDateLabel(t.date)}: ${rs(sum)} from ${n(t.orders_count, "order")}" onclick="selectChefSales('${t.date}', '${t.date}')">
+            <span style="flex:1 1 0;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;">
+              <span style="height:${h}%;display:flex;flex-direction:column;min-height:${sum ? 6 : 2}px;">
+                ${sum && !many ? `<span class="v" style="margin-top:-20px;">${short(sum)}</span>` : ""}
+                <span class="col" style="flex:1 1 0;${sum ? "" : "background:#DCD6C8;opacity:1;"}">${t.in_progress ? `<span class="cs-soft" style="flex:${t.in_progress} 0 0"></span>` : ""}${t.earned ? `<span class="cs-solid" style="flex:${t.earned} 0 0"></span>` : ""}</span>
+              </span>
+            </span>
+            <span class="d">${label}</span></button>`;
+        }).join("")}</div>`);
+
+      // ---- key figures
+      const hour = h => new Date(2000, 0, 1, h).toLocaleTimeString("en-IN", { hour: "numeric" }).toUpperCase();
+      const kpi = (label, value, note) => `<div><span class="small text-muted">${label}</span><b>${value}</b><span class="small text-muted">${note}</span></div>`;
+      const best = sel.dishes[0];
+      put("chefSalesKpis",
+        kpi("Orders", sel.orders_count, sel.not_counted ? `${sel.not_counted} cancelled` : "none cancelled")
+        + kpi("Average order", sel.orders_count ? rs(sel.average_order) : "–", "before the fee")
+        + kpi("Plates sold", sel.dishes.reduce((s, d) => s + d.qty, 0), best ? `most: ${best.dish_name}` : "no dishes yet")
+        + kpi("Busiest time", sel.busiest_hour === null ? "–" : `${hour(sel.busiest_hour)}`, sel.busiest_hour === null ? "needs 5 orders" : `to ${hour((sel.busiest_hour + 1) % 24)}`));
+
+      // ---- calendar
       document.getElementById("chefSalesMonthLabel").textContent = r.month_label;
-      document.getElementById("chefSalesMonthTotal").textContent = `${rs(r.month_summary.total_sales)} from ${n(r.month_summary.orders_count, "order")}`;
-      document.getElementById("chefSalesGrid").innerHTML = "<div></div>".repeat(r.first_weekday) + r.days.map(d => {
-        const on = d.date >= sel.from && d.date <= sel.to;
+      put("chefSalesMonthTotal", r.month_summary.orders_count ? `You earned <strong>${rs(r.month_summary.chef_net_earnings)}</strong> from ${n(r.month_summary.orders_count, "order")}` : "No sales this month");
+      const next = document.getElementById("chefSalesNextMonth");
+      if (next) next.disabled = r.month >= r.today.slice(0, 7);
+      put("chefSalesGrid", "<div></div>".repeat(r.first_weekday) + r.days.map(d => {
+        const on = sel.from === sel.to && d.date === sel.from;
+        const inRange = sel.from !== sel.to && d.date >= sel.from && d.date <= sel.to && d.date <= r.today;
         const future = d.date > r.today;
-        return `<button type="button" class="cal-day-cell ${d.orders_count ? "has-sales" : ""} ${on ? "selected" : ""}" ${future ? 'disabled style="opacity:0.45;cursor:default;"' : ""} aria-label="${salesDateLabel(d.date)}: ${rs(d.total_sales)}, ${n(d.orders_count, "order")}" onclick="selectChefSales('${d.date}', '${d.date}', true)">
-          <span class="fw-bold small">${d.day}${d.date === r.today ? " &bull;" : ""}</span>
-          <span class="small cal-sales-amt fw-semibold ${d.orders_count ? "" : "text-muted"}">${d.orders_count ? short(d.total_sales) : "—"}</span>
+        return `<button type="button" class="cal-day-cell ${d.orders_count ? "has-sales" : ""} ${on ? "selected" : ""}" ${future ? "disabled" : ""} style="${future ? "opacity:0.4;cursor:default;" : ""}${inRange ? "border-color:#7FA08F;" : ""}" aria-label="${salesDateLabel(d.date)}: ${rs(d.chef_net_earnings)}, ${n(d.orders_count, "order")}" onclick="selectChefSales('${d.date}', '${d.date}', true)">
+          <span class="fw-bold small" ${d.date === r.today ? 'style="text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:2px;"' : ""}>${d.day}</span>
+          <span class="small cal-sales-amt fw-semibold">${d.orders_count ? short(d.chef_net_earnings) : "&nbsp;"}</span>
         </button>`;
-      }).join("");
+      }).join(""));
 
-      const timeOf = o => o.created_at ? new Date(o.created_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }) : o.time;
-      document.getElementById("chefSalesDetails").innerHTML = `
-        <h5 class="fw-bold mb-3">${salesRangeLabel(sel.from, sel.to)}</h5>
-        <div class="card-cream p-3 mb-3">
-          <div class="d-flex justify-content-between"><span>Sales (${n(sel.orders_count, "order")})</span><strong>${rs(sel.total_sales)}</strong></div>
-          <div class="d-flex justify-content-between text-muted small"><span>Platform fee (${sel.commission_rate_pct}%)</span><span>-${rs(sel.platform_commission)}</span></div>
-          <div class="d-flex justify-content-between border-top mt-2 pt-2"><strong>You earn</strong><strong style="color:#1F4D3A;">${rs(sel.chef_net_earnings)}</strong></div>
-        </div>
-        ${sel.dishes.length ? `<div class="fw-bold small mb-2">Dishes sold</div>${sel.dishes.map(d => `<div class="d-flex justify-content-between gap-2 small py-1 border-bottom"><span class="gck-wrap">${d.dish_name} &times; ${d.qty}</span><strong>${rs(d.revenue)}</strong></div>`).join("")}` : ""}
-        <div class="fw-bold small mt-3 mb-2">Orders</div>
-        <div class="d-flex flex-column gap-2" style="max-height:340px;overflow-y:auto;">
-          ${sel.orders.map(o => `<div class="p-2 bg-light rounded border small">
-            <div class="d-flex justify-content-between gap-2"><strong>${o.id}</strong><strong class="${o.counts ? "" : "text-muted text-decoration-line-through"}">${rs(o.total)}</strong></div>
-            <div class="gck-wrap">${o.items}</div>
-            <div class="text-muted">${o.customer} &bull; ${sel.from === sel.to ? "" : `${salesDateLabel(o.date)}, `}${timeOf(o)} &bull; ${o.status}</div>
-          </div>`).join("") || `<div class="small text-muted">No orders ${sel.from === sel.to ? "on this day" : "in these days"}.</div>`}
-        </div>
-        ${sel.orders_all > sel.orders_listed ? `<div class="small text-muted mt-2">Showing the newest ${sel.orders_listed} of ${sel.orders_all} orders. The totals count all of them.</div>` : ""}`;
+      // ---- dishes
+      const topRevenue = best ? Math.max(...sel.dishes.map(d => d.revenue), 1) : 1;
+      put("chefSalesDishes", `<div class="d-flex justify-content-between align-items-baseline mb-3"><h5 class="fw-bold mb-0">Dishes sold</h5><span class="small text-muted">before the fee</span></div>` + (sel.dishes.slice(0, 7).map(d => `
+        <div class="mb-3"><div class="d-flex justify-content-between gap-2 mb-1"><span class="gck-wrap"><strong>${d.dish_name}</strong> <span class="text-muted small">${n(d.qty, "plate")}</span></span><strong>${rs(d.revenue)}</strong></div>
+        <div class="cs-dish"><i style="width:${Math.max(3, d.revenue / topRevenue * 100)}%"></i></div></div>`).join("")
+        || `<div class="small text-muted">The dishes you sell in this period are listed here, best seller first.</div>`)
+        + (sel.dishes.length > 7 ? `<div class="small text-muted">and ${n(sel.dishes.length - 7, "more dish").replace("dishs", "dishes")} in the report</div>` : ""));
+
+      // ---- orders
+      const timeOf = o => o.created_at ? new Date(o.created_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }).toUpperCase() : o.time;
+      const chip = o => !o.counts ? ["#F6E3DA", "#8F3413"] : o.delivered ? ["#E7F0EA", "#1F4D3A"] : ["#FDF1DC", "#6B4A0B"];
+      const shown = chefSalesAllOrders ? sel.orders : sel.orders.slice(0, 8);
+      put("chefSalesOrders", `<h5 class="fw-bold mb-3">Orders${sel.orders_all ? ` <span class="text-muted fw-normal">(${sel.orders_all})</span>` : ""}</h5>` + (shown.map(o => {
+        const [bg, fg] = chip(o);
+        return `<div class="cs-order">
+          <div class="min-w-0"><strong class="gck-wrap">${o.items || "Order"}</strong><div class="small text-muted">${o.id} &middot; ${o.customer} &middot; ${sel.from === sel.to ? "" : `${salesDateLabel(o.date)}, `}${timeOf(o)}</div></div>
+          <div class="text-end">${o.counts ? `<strong>${rs(o.earning)}</strong><div class="small text-muted">of ${rs(o.total)}</div>` : `<span class="text-muted text-decoration-line-through">${rs(o.total)}</span><div class="small text-muted">not counted</div>`}</div>
+          <div><span class="cs-chip" style="background:${bg};color:${fg};">${o.status.replace("Order Delivered", "Delivered").replace("Order Placed", "Waiting for you to accept")}</span></div>
+        </div>`;
+      }).join("") || `<div class="small text-muted">No orders ${sel.from === sel.to ? "on this day" : "in this period"}.</div>`)
+        + (sel.orders.length > shown.length ? `<button type="button" class="btn btn-outline-burgundy w-100 mt-2" onclick="chefSalesAllOrders = true; renderChefSales();">Show all ${sel.orders.length} orders</button>` : "")
+        + (chefSalesAllOrders && sel.orders_all > sel.orders_listed ? `<div class="small text-muted mt-2">The newest ${sel.orders_listed} of ${sel.orders_all} orders. The downloaded report has all of them.</div>` : ""));
     }
 
     function buildLocalCalendarReport(scope) {

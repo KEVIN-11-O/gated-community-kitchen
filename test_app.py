@@ -11,6 +11,7 @@ import threading
 import unittest
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from unittest.mock import patch
 from urllib.parse import quote
 
@@ -21,7 +22,7 @@ for _name in ("DEMO_PASSWORD", "RENDER", "PROXY_COUNT", "LOG_PROXY_INFO"):
 
 from pymongo.errors import ServerSelectionTimeoutError
 
-from app import INDIA_TZ, RequestReads, _doc_date_str, create_app
+from app import INDIA_TZ, RequestReads, _compute_chef_sales, _doc_date_str, create_app
 from db import COLLECTIONS, DatabaseManager, _mask_mongo_uri, reset_db_manager_for_tests
 
 
@@ -2314,6 +2315,53 @@ class SecurityHardeningTestCase(unittest.TestCase):
         self.assertEqual((len(res["orders"]), res["total_sales"]), (2, 100))
         for bad in ("from=2026-13-45", "from=abc&to=1", "month=2026-99", "month=9999999"):
             self.assertEqual(self.client.get(f"/api/chef/sales?{bad}").status_code, 200, bad)
+
+    def _sales_order(self, oid: str, when: datetime, total: int, status: str = "Order Delivered", **more: Any) -> None:
+        priya, kitchen = "priya.chef@emeraldheights.in", "Priya's Home Kitchen"
+        self.dbm.collection("orders").insert_one({
+            "id": oid, "chefName": kitchen, "chef_email": priya, "total": total, "status": status, "customerName": "Ravi",
+            "order_date": when.strftime("%Y-%m-%d"), "created_at": when.astimezone(timezone.utc).isoformat(), "itemsSummary": "1x Idly",
+            "items": [{"name": "Idly", "qty": 1, "price": total, "chef": kitchen, "chef_email": priya}], **more})
+
+    def test_chef_sales_split_and_fair_comparison(self) -> None:
+        self.dbm.collection("orders").delete_many({})
+        noon = datetime(2026, 12, 15, 12, 0, tzinfo=INDIA_TZ)
+        self._sales_order("#T1", noon - timedelta(hours=1), 200)
+        self._sales_order("#T2", noon - timedelta(minutes=30), 100, "Packing")
+        self._sales_order("#T3", noon - timedelta(minutes=20), 500, "Cancelled")
+        self._sales_order("#Y1", noon - timedelta(days=1, hours=2), 100)
+        self._sales_order("#Y2", noon - timedelta(days=1) + timedelta(hours=6), 900)  # yesterday evening
+        self._sales_order("#N1", datetime(2026, 11, 10, 9, 0, tzinfo=INDIA_TZ), 400)
+        self._sales_order("#N2", datetime(2026, 11, 28, 9, 0, tzinfo=INDIA_TZ), 800)
+        args = (self.dbm, "Priya's Home Kitchen", "priya.chef@emeraldheights.in")
+        with patch("app._india_now", return_value=noon):
+            sel = _compute_chef_sales(*args)["selected"]
+            self.assertEqual((sel["delivered"]["total_sales"], sel["in_progress"]["total_sales"], sel["not_counted"], sel["average_order"]), (200, 100, 1, 150))
+            # Noon today is compared with yesterday until noon, not with the whole of yesterday.
+            self.assertEqual(sel["previous"]["chef_net_earnings"], 90)
+            self.assertEqual((len(sel["trend"]), sel["trend"][-1]["earned"], sel["trend"][-1]["in_progress"]), (7, 180, 90))
+            self.assertIsNone(sel["busiest_hour"])
+            month = _compute_chef_sales(*args, "", "2026-12-01", "2026-12-15")["selected"]
+            self.assertEqual((month["previous"]["from"], month["previous"]["to"], month["previous"]["chef_net_earnings"]), ("2026-11-01", "2026-11-15", 360))
+            last = _compute_chef_sales(*args, "", "2026-11-01", "2026-11-30")["selected"]
+            self.assertEqual((last["previous"]["from"], last["previous"]["to"], len(last["trend"])), ("2026-10-01", "2026-10-31", 30))
+
+    def test_chef_sales_report_file(self) -> None:
+        self.dbm.collection("orders").delete_many({})
+        now = datetime.now(INDIA_TZ)
+        self._sales_order("#R1", now, 200, customerName="=HYPERLINK(1)")
+        self._sales_order("#R2", now, 100, "Cancelled")
+        self._sales_order("#A1", now, 777, chefName="Antony's Kitchen", chef_email="antony.chef@emeraldheights.in",
+                          items=[{"name": "Parotta", "qty": 1, "price": 777, "chef": "Antony's Kitchen", "chef_email": "antony.chef@emeraldheights.in"}])
+        self.assertEqual(self.client.get("/api/chef/sales.csv").status_code, 401)
+        self._customer()
+        self.assertEqual(self.client.get("/api/chef/sales.csv").status_code, 403)
+        self._login("chef", "priya.chef@emeraldheights.in", "chef123")
+        text = self.client.get("/api/chef/sales.csv").get_data(as_text=True)
+        self.assertIn("#R1", text)
+        self.assertNotIn("#A1", text)
+        self.assertIn("'=HYPERLINK", text)
+        self.assertTrue(text.strip().endswith("200,20,180"), text)
 
     def test_sales_days_follow_indian_time(self) -> None:
         # 1:30 AM on 1 January in India is still 31 December in UTC.
