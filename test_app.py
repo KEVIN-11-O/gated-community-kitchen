@@ -3869,7 +3869,8 @@ class SecurityHardeningTestCase(unittest.TestCase):
         self.assertNotIn(".nc-search-card { flex-direction: column", page)
         self.assertIn("_menuSearchTimer = setTimeout(renderCustomerMenu, 200);", page)  # debounced
         self.assertIn('onclick="clearMenuSearch()">Clear</button>', page)
-        self.assertIn('id="aiSearchBtn"', page)
+        self.assertNotIn("AI Filter", page)
+        self.assertNotIn("triggerSmartAiSearch", page)
         self.assertIn("executeFoodSearch('Biryani')", page[page.index('id="menuSearchChips"'):])
         # Every section uses the same matcher, and old search links open the menu with the search focused.
         self.assertGreaterEqual(page.count("dishMatchesMenuSearch(d, q)"), 3)
