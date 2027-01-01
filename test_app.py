@@ -21,7 +21,7 @@ for _name in ("DEMO_PASSWORD", "RENDER", "PROXY_COUNT", "LOG_PROXY_INFO"):
 
 from pymongo.errors import ServerSelectionTimeoutError
 
-from app import INDIA_TZ, _doc_date_str, create_app
+from app import INDIA_TZ, RequestReads, _doc_date_str, create_app
 from db import COLLECTIONS, DatabaseManager, _mask_mongo_uri, reset_db_manager_for_tests
 
 
@@ -2349,6 +2349,49 @@ class SecurityHardeningTestCase(unittest.TestCase):
             self._login("chef", email, "chef123")
             msgs = self.client.get("/api/chat/messages").get_json()["messages"]
             self.assertEqual(any(m["message"] == "Less spicy please" for m in msgs), seen, email)
+
+    def test_opening_the_site_reads_each_list_once(self) -> None:
+        # 40 to 100 database questions per login, more with every order, made signing in slow on the live site.
+        self._customer()
+        for _ in range(3):
+            self.assertEqual(self._order(method="COD").status_code, 201)
+        self.client.get("/api/bootstrap")
+        real, asked = self.dbm.collection, []
+
+        class Counting:
+            def __init__(self, name):
+                self._name, self._col = name, real(name)
+
+            def __getattr__(self, attr):
+                asked.append((self._name, attr))
+                return getattr(self._col, attr)
+
+        for role, email, password in (("customer", "ananya@emeraldheights.in", "customer123"), ("chef", "priya.chef@emeraldheights.in", "chef123"), ("admin", "admin@emeraldheights.in", "Admin@123")):
+            self._login(role, email, password)
+            asked.clear()
+            with patch.object(self.dbm, "collection", side_effect=Counting):
+                self.assertEqual(self.client.get("/api/bootstrap").status_code, 200)
+            self.assertLessEqual(len(asked), 40, (role, asked))
+            self.assertLessEqual(asked.count(("orders", "find")), 3, role)
+
+    def test_request_reads_sees_its_own_changes(self) -> None:
+        once = RequestReads(self.dbm)
+        users = once.collection("users")
+        before = users.find_one({"email": "ananya@emeraldheights.in"})
+        list(users.find({}))
+        users.update_one({"email": before["email"]}, {"$set": {"phone": "12345"}})
+        self.assertEqual(users.find_one({"email": before["email"]})["phone"], "12345")
+        self.assertEqual([u["phone"] for u in users.find({}) if u["email"] == before["email"]], ["12345"])
+        top = sorted((d["id"] for d in self.dbm.collection("food_items").find({})), reverse=True)[:2]
+        self.assertEqual([d["id"] for d in once.collection("food_items").find({}).sort("id", -1).limit(2)], top)
+        self.assertIsNone(users.find_one({"email": "nobody@x.in"}))
+
+    def test_rider_page_keeps_updating_and_shows_new_pickups_first(self) -> None:
+        js, page = self._sync_js(), self._page()
+        self.assertNotIn("if (typing) return;", js)  # an open chat stopped every update
+        self.assertIn("keepTyping(() => {", js)
+        self.assertIn("New pickup: ${o.id}", js)
+        self.assertIn("const rank = o => isPending(o) ? 0 : isAccepted(o) ? 1 : isPickedUp(o) ? 2 : 3;", page)
 
     def test_chat_box_opens_on_the_person_who_wrote(self) -> None:
         # A chef's box opened on the first customer of the list, and a customer's always on Priya's kitchen.

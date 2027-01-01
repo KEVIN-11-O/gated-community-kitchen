@@ -296,6 +296,9 @@
           errEl.textContent = "";
         }
         if (submitBtn) submitBtn.disabled = true;
+        const loginLabel = submitBtn ? submitBtn.textContent : "";
+        if (submitBtn) submitBtn.textContent = "Signing in...";
+        const slowNote = setTimeout(() => { if (submitBtn) submitBtn.textContent = "Waking up the server, please wait..."; }, 6000);
 
         try {
           const res = await apiJson("/api/auth/login", {
@@ -333,7 +336,8 @@
           }
           showToast(msg);
         } finally {
-          if (submitBtn) submitBtn.disabled = false;
+          clearTimeout(slowNote);
+          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = loginLabel; }
         }
       },
       true
@@ -611,27 +615,74 @@
     if (sessionRole === "chef" && !document.hidden && document.getElementById("chef-sales-pane")?.classList.contains("active")) window.loadChefSales(true);
   }, 20000);
 
-  // Every 20 s: the notification bell and order statuses follow what the other people did (no reload needed).
-  // Lists are not redrawn while someone is typing in a field, so an OTP or review being typed is kept.
+  // Redraws lists without losing what somebody is typing in them (an OTP, an ETA, a price, a review).
+  function keepTyping(redraw) {
+    const root = document.getElementById("appView");
+    const active = document.activeElement;
+    const caret = active && root?.contains(active) && active.id ? { id: active.id, at: active.type === "number" ? null : active.selectionStart } : null;
+    const typed = root ? [...root.querySelectorAll("input[id]:not([type=checkbox]):not([type=radio]):not([type=file])")].filter((el) => el.value !== el.defaultValue) : [];
+    redraw();
+    typed.forEach((old) => {
+      const el = document.getElementById(old.id);
+      if (el && el !== old) el.value = old.value;
+    });
+    const el = caret && document.getElementById(caret.id);
+    if (el && el !== active) {
+      el.focus({ preventScroll: true });
+      if (typeof caret.at === "number" && el.setSelectionRange) el.setSelectionRange(caret.at, caret.at);
+    }
+  }
+
+  // A rider hears about a packed order and a chef about a new one the moment it appears.
+  function announceOrders(before) {
+    const was = new Map(before.map((o) => [o.id, o]));
+    const packed = (o) => ["Packing", "Food Ready for Delivery"].includes(o.status) && !String(o.deliveryPartnerEmail || "").trim();
+    orders.forEach((o) => {
+      const old = was.get(o.id);
+      if (sessionRole === "delivery" && packed(o) && !(old && packed(old))) showToast(`New pickup: ${o.id} from ${o.chefName || "a kitchen"}. Tap Accept Delivery.`);
+      else if (sessionRole === "delivery" && old && old.status === "Packing" && o.status === "Food Ready for Delivery") showToast(`${o.id} is ready. Collect it from ${o.chefName || "the kitchen"}.`);
+      else if (sessionRole === "chef" && !old && o.status === "Order Placed") showToast(`New order ${o.id}: ${o.itemsSummary || ""}`);
+    });
+  }
+
+  // The notification bell and the orders follow what the other people did (no reload needed), also while this
+  // person is typing: an open chat used to stop every update.
+  let orderPollBusy = false;
   async function refreshNotificationsAndOrdersLive() {
-    if (!sessionRole || document.hidden) return;
+    if (!sessionRole || document.hidden || orderPollBusy) return;
+    const role = sessionRole;
+    orderPollBusy = true;
     try {
-      const n = await apiJson("/api/notifications", { method: "GET" });
+      const [n, o] = await Promise.all([
+        apiJson("/api/notifications", { method: "GET" }).catch(() => ({})),
+        apiJson("/api/orders", { method: "GET" }),
+      ]);
+      if (role !== sessionRole) return;
       if (Array.isArray(n.notifications)) {
         notifications.splice(0, notifications.length, ...n.notifications);
         renderNotificationsModal();
       }
-      const typing = document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
-      if (typing) return;
-      const o = await apiJson("/api/orders", { method: "GET" });
-      if (!Array.isArray(o.orders)) return;
+      if (!Array.isArray(o.orders) || JSON.stringify(o.orders) === JSON.stringify(orders)) return;
+      const before = orders.slice();
       orders.splice(0, orders.length, ...o.orders);
-      renderOrdersViews();
-      if (sessionRole === "delivery" || sessionRole === "admin") renderDeliveryKpis();
-      if (activeCustomerPage === "tracking" && (sessionRole === "customer" || sessionRole === "admin")) renderTrackingPage();
-    } catch (_) {}
+      keepTyping(() => {
+        renderOrdersViews();
+        if (sessionRole === "delivery" || sessionRole === "admin") renderDeliveryKpis();
+        if (activeCustomerPage === "tracking" && (sessionRole === "customer" || sessionRole === "admin")) renderTrackingPage();
+      });
+      announceOrders(before);
+    } catch (_) {
+    } finally {
+      orderPollBusy = false;
+    }
   }
-  setInterval(refreshNotificationsAndOrdersLive, 20000);
+  // Every 10 s for chefs and riders, who have to act; every 20 s for customers and the admin.
+  let orderTick = 0;
+  setInterval(() => {
+    orderTick += 1;
+    if (orderTick % 2 === 0 || sessionRole === "delivery" || sessionRole === "chef") refreshNotificationsAndOrdersLive();
+  }, 10000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshNotificationsAndOrdersLive(); });
 
   async function refreshDeliveryInsightsLive() {
     try {

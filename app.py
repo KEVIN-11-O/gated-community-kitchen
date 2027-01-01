@@ -22,6 +22,7 @@ import urllib.request
 import uuid
 from urllib.parse import quote
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Any, Callable, Dict, List, Optional
@@ -54,6 +55,95 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 DISH_UPLOADS_DIR = os.path.join(STATIC_DIR, "uploads", "dishes")
 ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
+
+
+class _Rows(list):
+    """Rows already in memory, usable like a database cursor."""
+
+    def sort(self, key: str, direction: int = 1) -> "_Rows":  # type: ignore[override]
+        return _Rows(sorted(self, key=lambda d: (d.get(key) is not None, d.get(key)), reverse=direction < 0))
+
+    def limit(self, n: int) -> "_Rows":
+        return _Rows(self[:n]) if n else self
+
+
+class _CollectionOnce:
+    """One collection for the length of one request: read at most once, and read again after any change to it."""
+
+    def __init__(self, col: Any) -> None:
+        self._col = col
+        self._rows: Optional[List[Dict[str, Any]]] = None
+        self._by_email: Optional[Dict[Any, Dict[str, Any]]] = None
+        self._ones: Dict[str, Optional[Dict[str, Any]]] = {}
+
+    def load(self) -> List[Dict[str, Any]]:
+        if self._rows is None:
+            self._rows = list(self._col.find({}))
+        return self._rows
+
+    def find(self, filt: Optional[Dict[str, Any]] = None, *args: Any, **kwargs: Any) -> Any:
+        if filt or args or kwargs:
+            return self._col.find(filt or {}, *args, **kwargs)
+        return _Rows(dict(d) for d in self.load())
+
+    def find_one(self, filt: Optional[Dict[str, Any]] = None, *args: Any, **kwargs: Any) -> Optional[Dict[str, Any]]:
+        if args or kwargs:
+            return self._col.find_one(filt or {}, *args, **kwargs)
+        filt = filt or {}
+        if self._rows is not None and not filt:
+            found = self._rows[0] if self._rows else None
+        elif self._rows is not None and set(filt) == {"email"} and isinstance(filt["email"], str):
+            if self._by_email is None:
+                self._by_email = {}
+                for d in self._rows:
+                    self._by_email.setdefault(d.get("email"), d)
+            found = self._by_email.get(filt["email"])
+        else:
+            key = repr(filt)
+            if key not in self._ones:
+                self._ones[key] = self._col.find_one(filt)
+            found = self._ones[key]
+        return dict(found) if found else None
+
+    def __getattr__(self, name: str) -> Any:
+        target = getattr(self._col, name)
+        if not callable(target) or name in ("count_documents", "distinct", "aggregate"):
+            return target
+
+        def changed(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return target(*args, **kwargs)
+            finally:
+                self._rows, self._by_email, self._ones = None, None, {}
+
+        return changed
+
+
+_read_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gck-read")
+
+
+class RequestReads:
+    """The database as one request sees it. The database is in another city, so every question costs a round trip
+    (about 60 ms): opening the site asked 40 to 100 of them one after another, the same lists again and again.
+    Here each list is fetched once, and preload() fetches several at the same time."""
+
+    def __init__(self, dbm: DatabaseManager) -> None:
+        self._dbm = dbm
+        self._cols: Dict[str, _CollectionOnce] = {}
+
+    def collection(self, name: str) -> _CollectionOnce:
+        if name not in self._cols:
+            self._cols[name] = _CollectionOnce(self._dbm.collection(name))
+        return self._cols[name]
+
+    def preload(self, *names: str) -> "RequestReads":
+        cols = [self.collection(n) for n in names]
+        if self._dbm.connected:  # the local file database is in memory already
+            list(_read_pool.map(lambda col: col.load(), cols))
+        return self
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._dbm, name)
 
 
 def _ensure_persistent_user_avatar(dbm: DatabaseManager, user_doc: Optional[Dict[str, Any]]) -> str:
@@ -2215,14 +2305,20 @@ def _upsert_order_conversation(
 
 def _sync_missing_order_conversations(dbm: DatabaseManager) -> None:
     """Ensure every order has its authorized Customer<->Chef (and assigned Delivery) conversations."""
+    # Only the missing ones: rewriting every conversation of every order made each page load slower with each order.
+    have = {
+        (c.get("channel"), c.get("order_id"), "" if c.get("channel") == "customer_chef" else str(c.get("delivery_partner_email") or "").lower())
+        for c in dbm.collection("conversations").find({})
+    }
     for ord_doc in dbm.collection("orders").find({}):
         oid = str(ord_doc.get("id") or "").strip()
         if not oid:
             continue
-        _upsert_order_conversation(dbm, "customer_chef", ord_doc)
-        if ord_doc.get("deliveryPartnerEmail"):
-            _upsert_order_conversation(dbm, "customer_delivery", ord_doc)
-            _upsert_order_conversation(dbm, "delivery_chef", ord_doc)
+        rider = str(ord_doc.get("deliveryPartnerEmail") or "").strip().lower()
+        wanted = [("customer_chef", "")] + ([("customer_delivery", rider), ("delivery_chef", rider)] if rider else [])
+        for channel, who in wanted:
+            if (channel, oid, who) not in have:
+                _upsert_order_conversation(dbm, channel, ord_doc)
 
 
 def _filter_conversations_for_user(dbm: DatabaseManager, user: Optional[Dict[str, Any]], admin_monitor: bool = False) -> List[Dict[str, Any]]:
@@ -3537,10 +3633,11 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
                 limiter.hit(k, 600)
             return jsonify({"error": msg}), code
 
-        user = dbm.collection("users").find_one({"email": id_lower})
+        once = RequestReads(dbm)
+        user = once.collection("users").find_one({"email": id_lower})
         if not user:
             matches = []
-            for candidate in dbm.collection("users").find({}):
+            for candidate in once.collection("users").find({}):
                 cand_email = str(candidate.get("email") or "").strip().lower()
                 cand_user = str(candidate.get("username") or "").strip().lower()
                 cand_name = str(candidate.get("name") or "").strip().lower()
@@ -3555,7 +3652,7 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
             user = matches[0] if matches else None
         # "admin" / "administrator" signs in the Administrator when exactly one exists (with or without a role).
         if not user and role in ("", "admin") and id_lower in ("admin", "administrator", "emerald heights admin"):
-            admins = list(dbm.collection("users").find({"role": "admin"}))
+            admins = list(once.collection("users").find({"role": "admin"}))
             user = admins[0] if len(admins) == 1 else None
         if not user or user.get("role") not in ("customer", "chef", "delivery", "admin"):
             return _fail("Invalid sign-in details.")
@@ -3579,9 +3676,9 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
 
         chef_profile = None
         if role == "chef":
-            chef_profile = dbm.collection("chefs").find_one({"email": user["email"]})
-        avatar_url = _ensure_persistent_user_avatar(dbm, user)
-        uid_val = _ensure_user_id(dbm, user)
+            chef_profile = once.collection("chefs").find_one({"email": user["email"]})
+        avatar_url = _ensure_persistent_user_avatar(once, user)
+        uid_val = _ensure_user_id(once, user)
 
         session_user = {
             "user_id": uid_val,
@@ -3601,7 +3698,7 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
         wallet_balance = 2000
         active_subscription = None
         if role in ("customer", "admin"):
-            cust = dbm.collection("customers").find_one({"email": user["email"]})
+            cust = once.collection("customers").find_one({"email": user["email"]})
             if cust:
                 wallet_balance = cust.get("wallet_balance", 2000)
                 active_subscription = cust.get("active_subscription")
@@ -3769,7 +3866,13 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
     @app.get("/api/bootstrap")
     def api_bootstrap() -> Any:
         user = session.get("user")
-        all_dishes = [_normalize_dish_availability(d) for d in _clean_docs(dbm.collection("food_items").find({}).sort("id", 1))]
+        needed = ["food_items", "promotions", "reviews", "chefs", "delivery_partners", "subscription_plans"]
+        if user:
+            needed += ["users", "customers", "orders", "conversations", "chat_messages"]
+            if user["role"] in ("chef", "admin"):
+                needed += ["food_waste_records", "chef_subscriptions"]
+        once = RequestReads(dbm).preload(*needed)
+        all_dishes = [_normalize_dish_availability(d) for d in _clean_docs(once.collection("food_items").find({}).sort("id", 1))]
         for d in all_dishes:
             mapped = resolve_food_category_mapping(
                 d.get("name", ""),
@@ -3798,12 +3901,12 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
             dishes = [d for d in all_dishes if d.get("published", True) is not False]
         elif user["role"] == "chef":
             dishes = [d for d in all_dishes if _dish_belongs_to_chef(user, d)]
-            _attach_reserved_qty(dbm, user, dishes)
+            _attach_reserved_qty(once, user, dishes)
         else:
             dishes = all_dishes
-        promotions = _sync_dynamic_festival_promotions(dbm)
-        analytics = _clean_doc(dbm.collection("marketing_analytics").find_one({"metric_key": "dashboard_summary"}))
-        all_reviews = _clean_docs(dbm.collection("reviews").find({}))
+        promotions = _sync_dynamic_festival_promotions(once)
+        analytics = _clean_doc(once.collection("marketing_analytics").find_one({"metric_key": "dashboard_summary"}))
+        all_reviews = _clean_docs(once.collection("reviews").find({}))
         if not user:
             reviews = []
         elif user["role"] == "delivery":
@@ -3820,8 +3923,8 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
                 r if r.get("customer_email") == user["email"] else {k: v for k, v in r.items() if k != "customer_email"}
                 for r in reviews
             ]
-        review_stats = _chef_review_stats(dbm)
-        chefs_list = [_with_real_rating(c, review_stats) for c in _clean_docs(dbm.collection("chefs").find({}))]
+        review_stats = _chef_review_stats(once)
+        chefs_list = [_with_real_rating(c, review_stats) for c in _clean_docs(once.collection("chefs").find({}))]
         if not user or user.get("role") != "admin":
             # Everyone gets this list: no phone numbers in it (WhatsApp links come from /api/orders/<id>/whatsapp).
             private = {"phone", "whatsapp_number"}
@@ -3831,9 +3934,9 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
             ]
         delivery_partner = None
         if user and user.get("role") == "delivery":
-            delivery_partner = _clean_doc(dbm.collection("delivery_partners").find_one({"email": user["email"]}))
+            delivery_partner = _clean_doc(once.collection("delivery_partners").find_one({"email": user["email"]}))
         if not delivery_partner:
-            delivery_partner = _clean_doc(dbm.collection("delivery_partners").find_one({}))
+            delivery_partner = _clean_doc(once.collection("delivery_partners").find_one({}))
 
         orders: List[Dict[str, Any]] = []
         wallet_balance = 2000
@@ -3851,7 +3954,7 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
         chat_messages: List[Dict[str, Any]] = []
         conversations: List[Dict[str, Any]] = []
         chef_sub_plans: List[Dict[str, Any]] = _clean_docs(
-            dbm.collection("subscription_plans").find({}).sort("duration_days", 1)
+            once.collection("subscription_plans").find({}).sort("duration_days", 1)
         )
         chef_subscriptions: List[Dict[str, Any]] = []
         chef_current_subscription: Optional[Dict[str, Any]] = None
@@ -3859,19 +3962,19 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
 
         if user:
             role = user["role"]
-            _sync_missing_order_conversations(dbm)
-            persisted_avatar = _ensure_persistent_user_avatar(dbm, user)
-            user["user_id"] = _ensure_user_id(dbm, user)
+            _sync_missing_order_conversations(once)
+            persisted_avatar = _ensure_persistent_user_avatar(once, user)
+            user["user_id"] = _ensure_user_id(once, user)
             user["profile_pic"] = persisted_avatar
             user["profile_picture"] = persisted_avatar
             session["user"] = user
-            chat_messages = _filter_chat_messages_for_user(dbm, user)
-            conversations = _filter_conversations_for_user(dbm, user)
+            chat_messages = _filter_chat_messages_for_user(once, user)
+            conversations = _filter_conversations_for_user(once, user)
             if role in ("chef", "delivery", "admin"):
-                all_peers = _build_customer_peer_lookup(dbm)
+                all_peers = _build_customer_peer_lookup(once)
                 rel_emails = {
                     str(o.get("customerEmail") or "").strip().lower()
-                    for o in _orders_visible_to(dbm, user)
+                    for o in _orders_visible_to(once, user)
                     if o.get("customerEmail")
                 }
                 for m in chat_messages:
@@ -3882,8 +3985,8 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
                     if em in all_peers:
                         chat_customer_peers[em] = all_peers[em]
             if role == "customer":
-                orders = _orders_visible_to(dbm, user)
-                cust = dbm.collection("customers").find_one({"email": user["email"]})
+                orders = _orders_visible_to(once, user)
+                cust = once.collection("customers").find_one({"email": user["email"]})
                 if cust:
                     wallet_balance = cust.get("wallet_balance", 2000)
                     active_subscription = cust.get("active_subscription")
@@ -3894,19 +3997,19 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
                         "profile_picture": persisted_avatar,
                         "wallet_balance": wallet_balance,
                     })
-                cart_doc = dbm.collection("cart").find_one({"user_email": user["email"]})
+                cart_doc = once.collection("cart").find_one({"user_email": user["email"]})
                 if cart_doc:
                     cart_items = cart_doc.get("items", [])
             elif role == "chef":
                 kitchen_name = user.get("kitchen_name") or ""
-                chef_profile = _with_real_rating(_clean_doc(dbm.collection("chefs").find_one({"email": user["email"]})), review_stats)
-                orders = _orders_visible_to(dbm, user)
-                waste_records = _clean_docs(dbm.collection("food_waste_records").find({}))
-                chef_insights = _compute_chef_insights(dbm, kitchen_name)
-                calendar_report = _compute_calendar_report(dbm, None, None, kitchen_name)
-                raw_subs = list(dbm.collection("chef_subscriptions").find({"chef_email": user["email"]}))
+                chef_profile = _with_real_rating(_clean_doc(once.collection("chefs").find_one({"email": user["email"]})), review_stats)
+                orders = _orders_visible_to(once, user)
+                waste_records = _clean_docs(once.collection("food_waste_records").find({}))
+                chef_insights = _compute_chef_insights(once, kitchen_name)
+                calendar_report = _compute_calendar_report(once, None, None, kitchen_name)
+                raw_subs = list(once.collection("chef_subscriptions").find({"chef_email": user["email"]}))
                 chef_subscriptions = sorted(
-                    [_enrich_chef_subscription(s, dbm) for s in raw_subs],
+                    [_enrich_chef_subscription(s, once) for s in raw_subs],
                     key=lambda x: x.get("created_at", ""),
                     reverse=True,
                 )
@@ -3915,44 +4018,44 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
                     chef_subscriptions[0] if chef_subscriptions else None,
                 )
             elif role == "delivery":
-                orders = _orders_visible_to(dbm, user)
-                delivery_insights = _compute_delivery_insights(dbm, user["email"])
-                calendar_report = _compute_delivery_calendar_report(dbm, None, None, user["email"])
+                orders = _orders_visible_to(once, user)
+                delivery_insights = _compute_delivery_insights(once, user["email"])
+                calendar_report = _compute_delivery_calendar_report(once, None, None, user["email"])
             elif role == "admin":
-                orders = _clean_docs(dbm.collection("orders").find({}))
-                cust = dbm.collection("customers").find_one({"email": user["email"]})
+                orders = _clean_docs(once.collection("orders").find({}))
+                cust = once.collection("customers").find_one({"email": user["email"]})
                 if cust:
                     wallet_balance = cust.get("wallet_balance", 2000)
                     active_subscription = cust.get("active_subscription")
                     customer_profile = _sanitize_customer_profile(cust)
-                cart_doc = dbm.collection("cart").find_one({"user_email": user["email"]})
+                cart_doc = once.collection("cart").find_one({"user_email": user["email"]})
                 if cart_doc:
                     cart_items = cart_doc.get("items", [])
-                waste_records = _clean_docs(dbm.collection("food_waste_records").find({}))
-                chef_insights = _compute_chef_insights(dbm, "")
-                delivery_insights = _compute_delivery_insights(dbm, "")
-                admin_insights = _compute_admin_insights(dbm)
-                calendar_report = _compute_calendar_report(dbm, None, None, "")
+                waste_records = _clean_docs(once.collection("food_waste_records").find({}))
+                chef_insights = _compute_chef_insights(once, "")
+                delivery_insights = _compute_delivery_insights(once, "")
+                admin_insights = _compute_admin_insights(once)
+                calendar_report = _compute_calendar_report(once, None, None, "")
                 chef_subscriptions = sorted(
-                    [_enrich_chef_subscription(s, dbm) for s in dbm.collection("chef_subscriptions").find({})],
+                    [_enrich_chef_subscription(s, once) for s in once.collection("chef_subscriptions").find({})],
                     key=lambda x: x.get("created_at", ""),
                     reverse=True,
                 )
                 admin_overview = {
-                    "users": _clean_docs(dbm.collection("users").find({}, {"password_hash": 0})),
-                    "customers": _clean_docs(dbm.collection("customers").find({})),
+                    "users": _clean_docs(once.collection("users").find({}, {"password_hash": 0})),
+                    "customers": _clean_docs(once.collection("customers").find({})),
                     "chefs": chefs_list,
-                    "deliveryPartners": _clean_docs(dbm.collection("delivery_partners").find({})),
-                    "allPromotions": _clean_docs(dbm.collection("promotions").find({}).sort("id", 1)),
-                    "campaigns": _clean_docs(dbm.collection("marketing_campaigns").find({})),
-                    "payments": _clean_docs(dbm.collection("payments").find({})),
+                    "deliveryPartners": _clean_docs(once.collection("delivery_partners").find({})),
+                    "allPromotions": _clean_docs(once.collection("promotions").find({}).sort("id", 1)),
+                    "campaigns": _clean_docs(once.collection("marketing_campaigns").find({})),
+                    "payments": _clean_docs(once.collection("payments").find({})),
                     "chefSubscriptions": chef_subscriptions,
                     "chefSubscriptionPlans": chef_sub_plans,
-                    "conversations": _filter_conversations_for_user(dbm, user, admin_monitor=True),
-                    "monitorMessages": _filter_chat_messages_for_user(dbm, user, {}, admin_monitor=True),
+                    "conversations": _filter_conversations_for_user(once, user, admin_monitor=True),
+                    "monitorMessages": _filter_chat_messages_for_user(once, user, {}, admin_monitor=True),
                 }
 
-            notifications = _user_notifications(dbm, user)  # newest first, read state per user
+            notifications = _user_notifications(once, user)  # newest first, read state per user
         else:
             orders = []
 
@@ -3989,7 +4092,7 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
                 "online": delivery_partner.get("online", True) if delivery_partner else True,
                 "stage": delivery_partner.get("delivery_stage", 3) if delivery_partner else 3,
                 "kpi": delivery_partner.get("kpi", {}) if delivery_partner else {},
-                "currentOrderId": _active_delivery_order_id(dbm, delivery_partner.get("email", "")) if delivery_partner else None,
+                "currentOrderId": _active_delivery_order_id(once, delivery_partner.get("email", "")) if delivery_partner else None,
                 "partnerName": delivery_partner.get("name", "Arun Kumar") if delivery_partner else "Arun Kumar",
                 "partnerPhone": delivery_partner.get("phone", "+91 98409 11223") if delivery_partner else "+91 98409 11223",
                 "partnerEmail": delivery_partner.get("email", "arun.delivery@emeraldheights.in") if delivery_partner else "arun.delivery@emeraldheights.in",
@@ -5933,13 +6036,15 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
             filt["customer_email"] = customer_email
         if chef_email and user["role"] in ("customer", "admin"):
             filt["chef_email"] = chef_email
-        msgs = _filter_chat_messages_for_user(dbm, user, filt)
+        once = RequestReads(dbm).preload("chat_messages", "orders", "users", "customers", "chefs", "delivery_partners")
+        msgs = _filter_chat_messages_for_user(once, user, filt)
         return jsonify({"messages": msgs})
 
     @app.get("/api/conversations")
     @require_auth
     def get_user_conversations() -> Any:
-        _sync_missing_order_conversations(dbm)
+        once = RequestReads(dbm).preload("orders", "conversations")
+        _sync_missing_order_conversations(once)
         user = session["user"]
         convs = _filter_conversations_for_user(dbm, user, admin_monitor=False)
         return jsonify({"conversations": convs})
@@ -5947,7 +6052,8 @@ def create_app(db_manager: Optional[DatabaseManager] = None) -> Flask:
     @app.get("/api/admin/conversations")
     @require_roles("admin")
     def get_admin_conversations_monitor() -> Any:
-        _sync_missing_order_conversations(dbm)
+        once = RequestReads(dbm).preload("orders", "conversations")
+        _sync_missing_order_conversations(once)
         user = session["user"]
         order_id = (request.args.get("orderId") or "").strip()
         channel = (request.args.get("channel") or "").strip().lower()
